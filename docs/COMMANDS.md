@@ -118,16 +118,19 @@ startup performs no Drive network calls and imports no Google libraries.
 |---|--------|----------------|----------------------|
 | 1 | Log in | `google_drive_login` (src/cli.py) → `GoogleDriveClient.login` (src/googledrive.py) | Desktop-app OAuth: opens the browser, waits for a `127.0.0.1` callback; writes `config.yaml` → `google_drive_token` (managed block, mode 0600) with the account email |
 | 2 | Status | `google_drive_status` → `status()` / `about()` | Local auth state (no network) plus account email and Drive storage usage when authorized |
-| 3 | List files | `google_drive_list` → `list_files()` | Prompts for a folder name (blank = `google_drive.folder`); prints name, size, MIME type, id and modified time. The folder must exist (listing never creates it) |
-| 4 | Upload a file | `google_drive_upload_file` → `resolve_folder()` + `upload_file()` | Prompts for a local file and Drive folder; creates missing folders; resumable above 5 MB; prints the `webViewLink` |
-| 5 | Upload downloads folder | `google_drive_upload_directory` → `upload_directory()` | Mirrors `<ytmusic_download_dir>` (sub-folders included) into the Drive folder after `y/N`; skips `.tmp`/`.part`; reports per-file failures; Telegram notification when configured |
-| 6 | Log out | `google_drive_logout` → `logout()` | Revokes the token at `oauth2.googleapis.com/revoke` and clears the managed block |
+| 3 | List files | `google_drive_list` → `list_files()` | Prompts for a folder name (blank = `google_drive.folder`; `A/B` paths supported); prints name, size, MIME type, id and modified time. Lookup only — a missing folder prints "folder not found" (`folder_found=False`) instead of an empty list |
+| 4 | Upload a file | `google_drive_upload_file` → `resolve_folder()` + `upload_file()` | Prompts for a local file and Drive folder; creates missing folders; resumable above 5 MB; a same-named file is updated in place; prints the `webViewLink` |
+| 5 | Upload downloads folder | `google_drive_upload_directory` → `upload_directory()` | Mirrors `<ytmusic_download_dir>` (sub-folders included) into the Drive folder after `y/N`; updates existing names instead of duplicating; skips `.tmp`/`.part`; reports per-file failures; Telegram notification when configured |
+| 6 | Log out | `google_drive_logout` → `logout()` | Revokes the token at `oauth2.googleapis.com/revoke` (token in the POST body, through the resolved proxy) and clears the managed block |
 
 Items 3–5 call `google_drive_ensure_login` and start the browser login when the
 token is missing. Expired access tokens refresh automatically (written back to
 the managed block); a dead refresh token raises a "log in again" error. The
 default scope is the full `https://www.googleapis.com/auth/drive`; configure
-`google_drive.scopes` before logging in to narrow it.
+`google_drive.scopes` before logging in to narrow it. Drive traffic uses the
+same proxy resolution as YouTube: `google_drive.proxy` (URL | `system` |
+`false`, absent = system proxy), with `--no-proxy` / `--proxy-port N` taking
+precedence; HTTP and SOCKS4/SOCKS5 URLs are supported.
 
 ## Direct file outputs
 

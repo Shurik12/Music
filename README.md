@@ -66,10 +66,10 @@ buildin:                          # optional; `auth` is written by the app
   mcp_url: https://mcp.buildin.ai/message
 ytmusic:                          # managed block; written by src.config_tools
   auth: {cookie: "__Secure-3PAPISID=...", authorization: "SAPISIDHASH ..."}
-google_drive:                     # optional; token written by the app
-  client_id: "...apps.googleusercontent.com"
-  client_secret: "..."
-  folder: Music                   # default Drive folder for uploads
+# google_drive:                   # optional; token also written by the app
+#   client_id: "...apps.googleusercontent.com"
+#   client_secret: "..."
+#   folder: Music                 # default Drive folder for uploads
 ```
 
 ### Buildin.ai (optional)
@@ -248,9 +248,12 @@ requests. To enable it:
      folder: Music            # default Drive folder for uploads (created on demand)
      # scopes: [https://www.googleapis.com/auth/drive]   # optional override
      # credentials_file: config/google_drive_credentials.json  # alternative to id/secret
+     # proxy: system          # optional; same rules as ytmusic.proxy
    ```
 
    `GOOGLE_DRIVE_CLIENT_ID` / `GOOGLE_DRIVE_CLIENT_SECRET` override the config.
+   Put an OAuth client JSON anywhere **outside** the repo, or under `config/`
+   with a `*credentials*.json` / `*oauth*.json` name; those are gitignored.
 
 3. Choose mode **5 (Google Drive)** and run **1 (Log in)**. The app opens the
    browser (temporary `127.0.0.1` callback) and stores the OAuth token in
@@ -263,6 +266,10 @@ The default scope is the full `https://www.googleapis.com/auth/drive` — upload
 go into folders you already created (e.g. `Music`), which the narrower
 `drive.file` scope cannot see. Narrow it via `google_drive.scopes` if your
 workflow only touches app-created files.
+
+Drive traffic follows the same proxy rules as YouTube: the system proxy is used
+when one is configured, `google_drive.proxy: false` forces a direct connection,
+and an explicit URL pins a proxy. `--no-proxy` / `--proxy-port N` also apply.
 
 **5 (Log out)** revokes the token at Google and clears the block.
 
@@ -346,22 +353,23 @@ Requires the `google_drive:` section in `config/config.yaml` (see [Google Drive 
 |---|---------|--------------|
 | 1 | Log in | Browser OAuth; token saved to `config.yaml` (`google_drive_token`) |
 | 2 | Status | Prints OAuth state, account, token expiry and Drive storage usage |
-| 3 | List files | Prompts for a Drive folder name (blank = the configured folder) and lists its files |
-| 4 | Upload a file | Prompts for a local file and a Drive folder, uploads it |
+| 3 | List files | Prompts for a Drive folder name (blank = the configured folder; `A/B` paths supported) and lists its files |
+| 4 | Upload a file | Prompts for a local file and a Drive folder, uploads (or updates a same-named file) |
 | 5 | Upload downloads folder | Mirrors `<ytmusic_download_dir>` (sub-folders included) into the Drive folder |
 | 6 | Log out | Revokes the token at Google and clears it from `config.yaml` |
 
 Items 3–5 start the login flow automatically when not authorized. Uploads use
-resumable transfers for files over 5 MB and continue past per-file errors,
-reporting the failures at the end; a Telegram notification is sent when
-configured. The default Drive folder is `google_drive.folder` (`Music`).
+resumable transfers for files over 5 MB, update existing files in place instead
+of creating duplicates, and continue past per-file errors, reporting the
+failures at the end; a Telegram notification is sent when configured. The
+default Drive folder is `google_drive.folder` (`Music`).
 
 ### CLI flags
 
 ```
 --config PATH      Config file (default: config/config.yaml)
 --output NAME      Output JSON for transfer results (default: tracks.json, relative paths go to logs/)
---no-proxy         Connect directly, ignoring the system proxy and `ytmusic.proxy`
+--no-proxy         Connect directly, ignoring the system proxy and ytmusic/google_drive `proxy`
 --proxy-port N     Use socks5://127.0.0.1:N (e.g. 9150 for Tor); overrides config
 --log-level LEVEL  DEBUG|INFO|WARNING|ERROR|CRITICAL (default: INFO)
 --log-file NAME    Parsed but currently unused
@@ -432,11 +440,13 @@ All paths are anchored to the repository root, so the CLI can be launched from a
 - **`Google authorization expired and cannot be refreshed`** — run Google Drive → 6 (Log out), then 1 (Log in). This also happens when the OAuth consent screen is in *Testing* mode and Google expires the refresh token after 7 days: publish the app or re-login periodically.
 - **Google Drive uploads fail with `insufficientPermissions` / 403** — the stored token was granted a narrower scope (e.g. the read-only example). Log out, then log in again so the token includes `https://www.googleapis.com/auth/drive`.
 - **`File not found: <id>` when uploading** — the target folder was deleted or belongs to another account; the folder is created on demand only when its name is not found, so re-check `google_drive.folder`.
+- **Google Drive requests time out while YouTube works** — both now share the resolved proxy route (`google_drive.proxy`, the system proxy, or `--proxy-port`). If Drive is unreachable, pin a proxy explicitly or set `google_drive.proxy: false` for a direct route; a SOCKS proxy needs `socks5://host:port`.
 - **MP3 conversion fails** — install `ffmpeg`.
 
 ## Security notes
 
 - `config/config.yaml` holds the live Yandex token, Telegram credentials, Buildin OAuth tokens and the Google Drive OAuth client secret + token; it is gitignored and written with mode `0600` — never commit or paste it.
+- Google OAuth client JSON files (`google_drive.credentials_file`) contain the client secret. Keep them outside the repo or under `config/` with a `*credentials*.json` / `*oauth*.json` name — those patterns are gitignored.
 - YouTube auth cookies now live in `config/config.yaml` (`ytmusic.auth`), which is gitignored and mode `0600`. The legacy `config/browser.json` (if present) is still honoured as a fallback and stays gitignored. Do not paste their contents anywhere. Re-export procedure: README → *Re-exporting YouTube auth* — use DevTools **Copy as fetch (Node.js)**, not plain *Copy as fetch* (which drops the `Cookie` header).
 - `config/buildin_music.json` only contains Buildin page/database IDs (no secrets) but is gitignored because it is local state.
 - `downloads/`, `logs/` and `__pycache__/` are generated and gitignored.
