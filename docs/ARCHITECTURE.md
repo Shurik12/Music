@@ -9,8 +9,8 @@ main.py
   │  parse_args()  ──►  setup_logging()  ──►  load_config("config/config.yaml")
   │
   ├── YaMusicHandle   (src/yamusic.py)  ──►  Yandex Music API  (yandex_music lib, direct)
-  ├── YTMusicClient   (src/ytmusic.py)  ──►  YouTube Music API (ytmusicapi)
-  │                                     ──►  YouTube downloads (yt-dlp, SOCKS5)
+  ├── YTMusicClient   (src/ytmusic.py)  ──►  YouTube Music API (ytmusicapi, system proxy)
+  │                                     ──►  YouTube downloads (yt-dlp, same proxy)
   ├── BuildinClient   (src/buildin.py)  ──►  Buildin MCP (OAuth 2.1 + Streamable HTTP)
    ├── TelegramClient  (src/telegram.py) ──►  Telegram Bot API (requests) / MTProto proxy (Telethon)
   │
@@ -44,10 +44,10 @@ All runtime paths live in `src/paths.py` and are anchored to `PROJECT_ROOT` (the
 1. `main.py:22` calls `paths.ensure_directories()` → creates `config/`, `data/`, `downloads/`, `logs/` at the repo root.
 2. `parse_args()` (src/args.py:4) — see flags in COMMANDS.md.
 3. `--output` is always resolved via `paths.resolve()` (main.py:32).
-4. `setup_logging()` (src/logger.py:9) — root logger → **file only** `logs/music_api_<ts>.log` (no console output).
+4. `setup_logging()` (src/logger.py:9) — root logger → **file only** `logs/music_api_<ts>.log` (no console output); returns the log path so `main.py` can point at the traceback when a fatal error exits with status 1.
 5. `load_config()` (src/config.py:11) resolves and reads the YAML file; `main.py` uses `config["yamusic_token"]`.
 6. `YaMusicHandle(token)` (src/yamusic.py:13) calls `Client(token).init()` → live API call at startup.
-7. `YTMusicClient()` (src/ytmusic.py:55) builds a `requests.Session` with the SOCKS5 proxy, then `YTMusic(auth=...)` using the headers from `ytmusic.auth` in `config.yaml` (falling back to `str(paths.browser_auth_file())`, i.e. `config/browser.json`), and runs `_check_auth()` (src/ytmusic.py:89), which probes `get_account_info()` and warns — without aborting startup — if the auth is expired or unverifiable (`self.auth_source` names the source). The download log file is created per instance by `_setup_download_logger()` (src/ytmusic.py:72).
+7. `_resolve_proxy()` (main.py) picks the YouTube route: `--no-proxy` → `--proxy-port N` → explicit `ytmusic.proxy` → the system proxy (`src/proxy.py`: env vars, then GNOME settings). `YTMusicClient(..., proxy=...)` (src/ytmusic.py:55) builds a `requests.Session` with `trust_env=False` (so only the resolved value counts; `None` = direct), then `YTMusic(auth=...)` using the headers from `ytmusic.auth` in `config.yaml` (falling back to `str(paths.browser_auth_file())`, i.e. `config/browser.json`), and runs `_check_auth()` (src/ytmusic.py:89), which probes `get_account_info()` and warns — without aborting startup — if the auth is expired or unverifiable (`self.auth_source` names the source). The download log file is created per instance by `_setup_download_logger()` (src/ytmusic.py:72).
 8. `BuildinClient` (src/buildin.py:130) is constructed from `buildin.mcp_url` but performs **no network access** until a Buildin command is used.
 9. `TelegramClient(telegram_config)` (src/telegram.py) is built from the optional `telegram:` config section; performs **no network access** until a Telegram command is used. When unconfigured (no `telegram.token`) it is inert. `TelegramUserClient(telegram_config)` (src/telegram_user.py) is built alongside it for the user-account session (Saved Messages); it is equally lazy and does not connect at startup.
 10. `CLI(yamusic, ytmusic, buildin, args, telegram).run()` (src/cli.py) — blocking interactive loop; `KeyboardInterrupt` exits cleanly.
@@ -84,7 +84,7 @@ Wraps `ytmusicapi.YTMusic` plus yt-dlp. **No import-time side effects.** The dow
 
 | Method | Line | Purpose |
 |--------|------|---------|
-| `__init__(download_dir, auth=None)` | 55 | Calls `_setup_download_logger()`; Session with hardcoded `socks5://127.0.0.1:1080`, `trust_env=False`; `YTMusic(auth=<ytmusic.auth headers>)` (or `config/browser.json` when `auth` is omitted); calls `_check_auth()`. |
+| `__init__(download_dir, auth=None, proxy=None)` | 55 | Calls `_setup_download_logger()`; Session with `trust_env=False`, proxied only when `proxy` is given (`None` = direct); `proxy` comes from `main._resolve_proxy()` (config → system proxy); exports `auth["cookie"]` into a 0600 Netscape cookie file under `logs/` for yt-dlp (`self.cookie_file`, removed at exit); `YTMusic(auth=<ytmusic.auth headers>)` (or `config/browser.json` when `auth` is omitted); calls `_check_auth()`. |
 | `_setup_download_logger()` | 72 | Creates the per-run `logs/download_log_<ts>.log` and attaches it to `file_logger`. |
 | `_check_auth()` | 89 | Startup probe of `get_account_info()`; warns (no abort) when auth is expired or unverifiable. |
 | `import_liked_tracks(tracks)` | 120 | Search + `rate_song(..., "LIKE")` per track; returns `(not_found, errors)`. |
@@ -186,12 +186,12 @@ allow-list persist in `config/telegram.json` (gitignored, mode 0600).
 
 | Transport | Selected by | Wire |
 |-----------|-------------|------|
-| `bot-api` (default) | no `telegram.mtproto` | HTTPS to `api.telegram.org` via `requests` |
-| `mtproto` | `telegram.mtproto: {host, port, secret}` | Telethon through an MTProxy (e.g. `tg-ws-proxy` on `127.0.0.1:1443`); needs `telegram.api_id` / `api_hash`, session in `config/telegram_mtproto.session` (gitignored) |
+| `bot-api` (default) | `telegram.transport` absent / `bot-api` | HTTPS to `api.telegram.org` via `requests`, through the **system proxy** (env vars → GNOME settings); `proxy: false` = direct, `proxy_url` = explicit |
+| `mtproto` | `telegram.transport: mtproto` | Telethon through an MTProxy (`telegram.mtproto: {host, port, secret}`, e.g. `tg-ws-proxy` on `127.0.0.1:1443`); needs `telegram.api_id` / `api_hash`, session in `config/telegram_mtproto.session` (gitignored). A `mtproto` block without the `transport` opt-in is ignored. |
 
 | Method | Purpose |
 |--------|---------|
-| `__init__(config, token_file)` | Read token (`TELEGRAM_BOT_TOKEN` env overrides config), `api_base`, `api_id`/`api_hash` (`TELEGRAM_API_ID`/`TELEGRAM_API_HASH`), `chats`, `mtproto`; merge persisted state. Bot API: build a `requests.Session` that optionally routes through `telegram.proxy_url`. MTProto: store the proxy config only — the Telethon client and its background asyncio loop are created lazily on first use |
+| `__init__(config, token_file)` | Read token (`TELEGRAM_BOT_TOKEN` env overrides config), `transport`, `api_base`, `api_id`/`api_hash` (`TELEGRAM_API_ID`/`TELEGRAM_API_HASH`), `chats`, `mtproto`; merge persisted state. Bot API: build a `requests.Session` proxied via `_proxy_for()` (system proxy by default). MTProto: store the proxy config only — the Telethon client and its background asyncio loop are created lazily on first use |
 | `_call(method, **params)` | Bot API only: POST to `api.telegram.org/bot<token>/<method>`; handles `429` (honours `retry_after`, retries once) and non-ok responses (raises `TelegramError`) |
 | `_ensure_tg()` / `_run(coro)` | MTProto only: connect the Telethon bot client (constructed **inside** the background loop so it binds to it), sign in with the bot token, and run coroutines on that loop from synchronous code |
 | `send_message(chat_id, text)` | `sendMessage` (truncates to 4096 chars) over whichever transport is active |
@@ -237,7 +237,8 @@ are independent: different session files, separate connections.
 
 - `src/paths.py` — project-wide path constants and helpers (`ensure_directories`, `resolve`, `resolve_config`, `browser_auth_file`). All paths anchor to the repo root; no module should use bare relative filenames.
 - `src/config.py:11` — `load_config(path)` → dict; resolves `config.yaml` in `config/` (bare name) or the given path; raises on missing file / YAML error. `update_section(path, key, value)` rewrites one top-level YAML section between `# >>> key …` / `# <<< key <<<` markers, preserving the rest of the file (used for `buildin.auth`).
-- `src/args.py:4` — argparse; `--no-proxy`, `--proxy-port`, `--log-file` are parsed but never wired.
+- `src/args.py:4` — argparse; `--no-proxy`, `--proxy-port`, `--log-file` are defined; the proxy flags are used by `main._resolve_proxy()` (src/args.py:21,26), `--log-file` is parsed but unused.
+- `src/proxy.py` — `system_proxy()`: reads `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (any case), then GNOME `org.gnome.system.proxy` settings; normalizes `socks://` and bare `host:port`. No network access.
 - `src/config_tools.py` — `python -m src.config_tools inline-browser` writes `config/browser.json` into `config.yaml` as the managed `ytmusic.auth` block (idempotent, preserves the rest of the file).
 - `src/logger.py:9` — `setup_logging(level, output_file)`; `get_logger(name)`. **File-only** logging: writes to `<root>/logs/music_api_<ts>.log`, nothing to stdout.
 - `src/color.py` — ANSI color helpers (no dependencies); auto-disabled by `NO_COLOR=1` / `TERM=dumb`.
@@ -277,7 +278,7 @@ are independent: different session files, separate connections.
 
 | File | Written by | Schema |
 |------|-----------|--------|
-| `config/config.yaml` | user (+ app for `buildin.auth` / `ytmusic.auth`) | `yamusic_token`; optional `ytmusic_download_dir: <path>` (YT output root, relative to repo root, default `downloads`), optional `ytmusic:` (managed `auth` block with the YouTube browser headers), optional `buildin:` (`mcp_url`, managed `auth` with `{access_token, refresh_token, expires_at, client_id, client_secret?, resource, token_endpoint}`), optional `telegram:` (`token`, `api_id`, `api_hash`, `phone`, `chats`, `api_base`, `proxy`, `proxy_url`, `mtproto: {host, port, secret}`); mode 0600; gitignored |
+| `config/config.yaml` | user (+ app for `buildin.auth` / `ytmusic.auth`) | `yamusic_token`; optional `ytmusic_download_dir: <path>` (YT output root, relative to repo root, default `downloads`), optional `ytmusic:` (`proxy: <url> | system | false` — absent means auto-detect the system proxy, plus the managed `auth` block with the YouTube browser headers), optional `buildin:` (`mcp_url`, managed `auth` with `{access_token, refresh_token, expires_at, client_id, client_secret?, resource, token_endpoint}`), optional `telegram:` (`token`, `transport: bot-api | mtproto`, `api_id`, `api_hash`, `phone`, `chats`, `api_base`, `proxy: false | system | <url>`, `proxy_url`, `mtproto: {host, port, secret}`); mode 0600; gitignored |
 | `config/ex_config.yaml` | repo | template for the above |
 | `config/browser.json` | `ytmusicapi browser --file config/browser.json` (optional) | legacy ytmusicapi headers-auth file (live cookies; sensitive); used only when `ytmusic.auth` is absent |
 | `config/buildin_music.json` | Buildin menu 6 | `{page_id, database_id}` cache for the `Music Library` page and `Playlists` database; gitignored |
@@ -298,15 +299,15 @@ All YAML in the repo uses UTF-8 with `allow_unicode=True` (Cyrillic/Georgian tit
 
 ## External dependencies & services
 
-- **Yandex Music** (`yandex-music` 2.2.0): OAuth token; direct connection (no proxy); used for likes, playlists, downloads.
-- **YouTube Music** (`ytmusicapi` 1.11.5): browser-cookie auth via `ytmusic.auth` in `config/config.yaml` (legacy `config/browser.json` fallback); requests routed through SOCKS5 `127.0.0.1:1080`.
-- **yt-dlp** (2026.08.19, keep it current) + **ffmpeg**: download & MP3 transcode; same SOCKS5 proxy. Options are passed in code — the Python API does **not** read `~/.config/yt-dlp/config`. YouTube extraction additionally requires a JS runtime (`node` ≥20 or `deno`; default is `deno` only, the code enables both) plus the EJS solver script (`remote_components: ['ejs:github']`, fetched from GitHub once and then cached).
+- **Yandex Music** (`yandex-music` 2.2.0): OAuth token; always direct — `_DirectRequest` (src/yamusic.py) stops `requests` from merging the system proxy env vars (the proxy is for YouTube and causes TLS resets / a foreign content region on Yandex); used for likes, playlists, downloads.
+- **YouTube Music** (`ytmusicapi` 1.11.5): browser-cookie auth via `ytmusic.auth` in `config/config.yaml` (legacy `config/browser.json` fallback); requests use the system proxy when one is configured, an explicit `ytmusic.proxy`, or `--proxy-port`, and go direct with `--no-proxy` / `ytmusic.proxy: false`.
+- **yt-dlp** (2026.08.19, keep it current) + **ffmpeg**: download & MP3 transcode; uses the same resolved proxy as the API client (system proxy by default, `''` = direct) and the same account cookies (`ytmusic.auth.cookie` → temporary 0600 cookie file in `logs/`). Options are passed in code — the Python API does **not** read `~/.config/yt-dlp/config`. YouTube extraction additionally requires a JS runtime (`node` ≥20 or `deno`; default is `deno` only, the code enables both) plus the EJS solver script (`remote_components: ['ejs:github']`, fetched from GitHub once and then cached).
 - **Buildin.ai MCP** (`https://mcp.buildin.ai/message`): optional; direct HTTPS (no SOCKS5), OAuth 2.1 with dynamic client registration and PKCE, no API key. Only used when a Buildin command is invoked.
 
 ## Known issues / tech debt
 
 1. Hardcoded demo values in `cli.py` (playlist index 1, video id `9zhK-QaEYZY`).
-2. `--no-proxy`, `--proxy-port` (src/args.py:21,26) and `--log-file` (src/args.py:39) are parsed but unused; proxy is hardcoded in src/ytmusic.py (lines ~78 and ~509).
+2. `--no-proxy` / `--proxy-port` (src/args.py:21,26) override `ytmusic.proxy` and system-proxy detection for the YouTube clients; `--log-file` (src/args.py:39) is still parsed but unused.
 3. `YTMusicClient.__init__` performs no lazy init and `main.py` initializes both clients unconditionally — a proxy/network failure blocks startup even for Yandex-only work.
 4. `config/config.yaml` holds a plaintext token; security depends entirely on `.gitignore`.
 5. YouTube auth cookies were committed historically (`config/browser.json`); the file is gitignored and untracked, and the cookies now live in `config/config.yaml` — the exposed ones should still be rotated (see AGENTS.md Security).

@@ -16,8 +16,8 @@ uv run main.py [flags]         # or: make run
 |------|---------|--------|-------------|
 | `--config PATH` | `config/config.yaml` | wired | YAML file with the Yandex token; a bare name is looked up in `config/` (then the legacy repo root) |
 | `--output NAME` | `tracks.json` | wired | Transfer result JSON; relative paths are placed under `logs/` (main.py:30) |
-| `--no-proxy` | off | **parsed, unused** | Logged but never applied to clients |
-| `--proxy-port N` | `1080` | **parsed, unused** | Logged but never applied (`1080` ciadpi / `9150` Tor) |
+| `--no-proxy` | off | wired | Forces a direct connection, ignoring the system proxy and `ytmusic.proxy` |
+| `--proxy-port N` | — | wired | Routes YouTube calls through `socks5://127.0.0.1:N` (e.g. `9150` for Tor); wins over config and the system proxy |
 | `--log-level LEVEL` | `INFO` | wired | `DEBUG`–`CRITICAL` |
 | `--log-file NAME` | — | **parsed, unused** | Not passed to `setup_logging` |
 
@@ -36,7 +36,7 @@ uv run main.py [flags]         # or: make run
 
 **Flow:**
 
-1. **Mode selection** (curses): YouTube Music / Yandex Music / Buildin AI. `q`/`Esc` exits.
+1. **Mode selection** (curses): YouTube Music / Yandex Music / Buildin AI / Telegram. `q`/`Esc` exits.
 2. Inside a mode (curses sub-menu): navigate, select a command. `q`/`Esc` returns to mode selection.
 3. After a command completes, `_pause()` prints `Press Enter to continue...` and waits — results stay on screen.
 4. `Ctrl+C` quits gracefully; unexpected exceptions print a red `Error: ...` and return to the menu.
@@ -59,7 +59,7 @@ Handler: `_dispatch_yt(idx)` (src/cli.py). Menu items in `CLI.YT_MENU`.
 | 4 | Print tracks to file | `_dispatch_yt[3]` → `print_tracks` (src/ytmusic.py:374) | Writes `logs/tracks.txt` (artist/title/videoId, TSV) |
 | 5 | Update playlist map | `_dispatch_yt[4]` → `update_playlists_map` (src/ytmusic.py:407) | Writes `data/playlists_map_updated.yaml`; excludes `LM`/`SE` |
 | 6 | Distribute tracks | `_dispatch_yt[5]` → `distribute_tracks` (src/ytmusic.py:391) | **Mutates YouTube playlists** based on `data/playlists_map.yaml` artist match |
-| 7 | Download all playlists | `_dispatch_yt[6]` → `download_all_playlists` (src/ytmusic.py:580) | yt-dlp + SOCKS5; writes `<ytmusic_download_dir>/<Playlist>/` and `track_map_*.yaml`; skips `LM`/`SE`; resumable; failed downloads return `None` and log the reason to `logs/download_log_*.log` |
+| 7 | Download all playlists | `_dispatch_yt[6]` → `download_all_playlists` (src/ytmusic.py:580) | yt-dlp (system proxy by default, or `ytmusic.proxy` / `--no-proxy`); writes `<ytmusic_download_dir>/<Playlist>/` and `track_map_*.yaml`; skips `LM`/`SE`; resumable; failed downloads return `None` and log the reason to `logs/download_log_*.log` |
 | 8 | Download track | `_dispatch_yt[7]` → `download_track` (src/ytmusic.py:470) | **Hardcoded demo video id `9zhK-QaEYZY`**; saves to `<ytmusic_download_dir>/` |
 
 ## Yandex Music mode

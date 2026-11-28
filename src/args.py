@@ -21,13 +21,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--no-proxy", 
         action="store_true", 
-        help="Disable proxy (overrides config)"
+        help="Connect directly, ignoring any configured proxy"
     )
     parser.add_argument(
         "--proxy-port", 
         type=int, 
-        default=1080, 
-        help="Proxy port (1080 for ciadpi, 9150 for Tor)"
+        default=None, 
+        help="SOCKS5 proxy port on 127.0.0.1 (e.g. 9150 for Tor); overrides config"
     )
     parser.add_argument(
         "--log-level", 

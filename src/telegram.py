@@ -25,10 +25,12 @@ Configuration comes from the ``telegram:`` section of ``config/config.yaml``
 * ``token`` (required) — the BotFather token (``TELEGRAM_BOT_TOKEN`` overrides);
 * ``chats`` (optional) — chat ids; otherwise the first chat that talks to the
   bot is captured. Chats and the allow-list persist in ``config/telegram.json``;
-* Bot API only: ``api_base``, ``proxy`` / ``proxy_url`` (HTTPS/SOCKS proxy);
+* ``transport`` (optional) — ``bot-api`` (default) or ``mtproto``;
+* Bot API only: ``api_base``, ``proxy`` / ``proxy_url``. The system proxy is
+  used by default (``proxy: false`` forces a direct connection);
 * MTProto only: ``mtproto: {host, port, secret}`` plus ``api_id`` / ``api_hash``
-  from my.telegram.org. The Telethon session lives in
-  ``config/telegram_mtproto.session`` (gitignored).
+  from my.telegram.org. Selected with ``transport: mtproto``. The Telethon
+  session lives in ``config/telegram_mtproto.session`` (gitignored).
 
 ``TELEGRAM_BOT_TOKEN`` / ``TELEGRAM_API_ID`` / ``TELEGRAM_API_HASH`` override the
 stored values for scripts/tests.
@@ -51,6 +53,7 @@ from typing import Any, Callable, Dict, List, Optional
 import requests
 
 from . import paths
+from .proxy import normalize_proxy, system_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -64,12 +67,10 @@ POLL_TIMEOUT = 30
 # client force an IPv4 connection when the host's A record is unreachable.
 API_TELEGRAM_IPV4 = "149.154.166.110"
 API_HOST = "api.telegram.org"
-# Local proxy for Telegram only (the Bot API also works directly — set
-# `telegram.proxy: false` to bypass). This is the app's HTTP CONNECT proxy
-# (tg-ws-proxy); it tunnels HTTPS, so use an `http://` scheme. Override with
-# `telegram.proxy_url` in config if you point at a SOCKS5 proxy instead.
-# For an MTProto-only proxy use `telegram.mtproto` instead (see module docs).
-PROXY_URL = "http://127.0.0.1:1443"
+# Transport selector default: the Bot API over the system proxy. MTProto is an
+# explicit option (`telegram.transport: mtproto` + `telegram.mtproto`), for
+# networks where api.telegram.org is unreachable even through the proxy.
+DEFAULT_TRANSPORT = "bot-api"
 
 
 class TelegramError(RuntimeError):
@@ -123,18 +124,48 @@ def _as_int(value: Any, default: int = 0) -> int:
 
 
 def _proxy_for(config: Dict[str, Any]) -> Optional[Dict[str, str]]:
-    """Return proxy settings if the config wants an HTTP/SOCKS proxy for Telegram.
+    """Return the HTTP(S) proxy for Bot API calls.
 
-    Off by default: the Telegram Bot API works best direct, and the app's
-    ``tg-ws-proxy`` on ``1443`` speaks MTProto (see ``_mtproto_for``), not
-    HTTPS. Enable it with ``telegram.proxy: true`` and point
-    ``telegram.proxy_url`` at a proxy that actually tunnels ``api.telegram.org``.
+    The **system proxy** is used by default (``src/proxy.py``: env vars, then
+    GNOME settings), matching YouTube traffic. ``telegram.proxy: false`` forces
+    a direct connection; ``proxy: true``/``system`` or an explicit
+    ``telegram.proxy_url`` (or a proxy URL string) pin a specific proxy.
+    ``telegram.mtproto`` is a separate transport, not an HTTP proxy.
     """
-    proxy = config.get("proxy", False)
-    if not proxy:
+    value = config.get("proxy", "system")
+    url: Optional[str]
+    if value is False:
         return None
-    url = config.get("proxy_url", PROXY_URL)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text.lower() in ("system", "auto", "true"):
+            url = system_proxy()
+        elif text.lower() in ("false", "none", "direct"):
+            return None
+        else:
+            url = text
+    elif value is True:
+        url = normalize_proxy(str(config.get("proxy_url") or "")) or system_proxy()
+    else:
+        url = system_proxy()
+    url = normalize_proxy(url) if url else None
+    if not url:
+        return None
     return {"http": url, "https": url}
+
+
+def _transport_for(config: Dict[str, Any]) -> str:
+    """Pick the Telegram transport: Bot API (default) or MTProto (opt-in)."""
+    value = str(config.get("transport") or DEFAULT_TRANSPORT).strip().lower()
+    if value in ("bot-api", "bot_api", "http", "https"):
+        return "bot-api"
+    if value in ("mtproto", "mt"):
+        return "mtproto"
+    if value == "auto":
+        return "mtproto" if (config.get("mtproto") or config.get("mtproxy")) else "bot-api"
+    raise TelegramError(
+        "config 'telegram.transport' must be 'bot-api', 'mtproto' or 'auto'"
+    )
 
 
 def _mtproto_for(config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -297,7 +328,20 @@ class TelegramClient:
             self.chats = list(stored["chats"])
         if stored.get("allow"):
             self.allow = list(stored["allow"])
-        self._mtproto = _mtproto_for(config)
+        self._transport = _transport_for(config)
+        if self._transport == "mtproto":
+            self._mtproto = _mtproto_for(config)
+            if self._mtproto is None:
+                raise TelegramError(
+                    "telegram.transport is 'mtproto' but telegram.mtproto is not configured"
+                )
+        else:
+            self._mtproto = None
+            if config.get("mtproto") or config.get("mtproxy"):
+                logger.info(
+                    "Telegram: transport is 'bot-api', ignoring telegram.mtproto "
+                    "(set telegram.transport: mtproto to use it)"
+                )
         self._proxy = _proxy_for(config)
         self.http = requests.Session()
         if self._proxy:
@@ -322,7 +366,7 @@ class TelegramClient:
     # ------------------------------------------------------------------ utils
     @property
     def transport(self) -> str:
-        """``"mtproto"`` when a proxy is configured, else ``"bot-api"``."""
+        """``"mtproto"`` when selected in config, else ``"bot-api"``."""
         return "mtproto" if self._mtproto else "bot-api"
 
     @property
@@ -622,6 +666,7 @@ class TelegramClient:
                 "allow": [],
                 "api_base": self.api_base,
                 "proxy": bool(self._proxy),
+                "proxy_url": next(iter(self._proxy.values())) if self._proxy else None,
             }
         info: Dict[str, Any] = {
             "configured": True,
@@ -631,6 +676,7 @@ class TelegramClient:
             "allow": self.allow,
             "api_base": self.api_base,
             "proxy": bool(self._proxy or self._mtproto),
+            "proxy_url": next(iter(self._proxy.values())) if self._proxy else None,
         }
         try:
             me = self._mtproto_me() if self._mtproto else self._call("getMe")

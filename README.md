@@ -19,7 +19,7 @@ It can:
 - `ffmpeg` (required by yt-dlp for MP3 conversion): `sudo apt install ffmpeg`
 - [uv](https://docs.astral.sh/uv/) for dependency management (`uv sync`)
 - Node.js **≥20** (or deno) — yt-dlp needs a JS runtime for YouTube extraction; the EJS solver script is fetched from GitHub on first use and then cached
-- A local SOCKS5 proxy on `127.0.0.1:1080` (e.g. ciadpi; Tor would be `9150`). The YouTube Music API client and yt-dlp are hardcoded to use it — see the [known issues](docs/ARCHITECTURE.md).
+- A way through DPI: the YouTube Music API client and yt-dlp automatically use the **system proxy** when one is configured (`HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`, or the GNOME proxy settings) and connect directly otherwise. Alternatively use a transparent DPI-bypass tool (zapret/`nfqws`, GoodbyeDPI) and set `ytmusic.proxy: false`; or pin a specific proxy with `ytmusic.proxy: socks5://127.0.0.1:9150` (e.g. Tor). `config/config.yaml` overrides detection; `--no-proxy` bypasses everything.
 - Accounts / credentials (stored in `config/config.yaml`, gitignored):
   - Yandex Music OAuth token (`yamusic_token`)
   - Telegram bot token / api_id / api_hash / MTProxy secret (optional)
@@ -144,8 +144,8 @@ Two transports are supported; the same bot and commands work with either:
 
 | Transport | When to use | Config |
 |-----------|-------------|--------|
-| **Bot API** (default) | the machine can reach `api.telegram.org` | `telegram.token` |
-| **MTProto** (Telethon) | Telegram is blocked and the only egress is a local MTProto proxy (`tg-ws-proxy`, `mtg`, …) | `telegram.token` + `api_id`/`api_hash` + `mtproto:` |
+| **Bot API** (default) | the machine can reach `api.telegram.org` (directly or through the system proxy) | `telegram.token` |
+| **MTProto** (Telethon) | Telegram is blocked and the only egress is a local MTProto proxy (`tg-ws-proxy`, `mtg`, …) | `telegram.transport: mtproto` + `telegram.token` + `api_id`/`api_hash` + `mtproto:` |
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and copy
    the token. An MTProto proxy secret is **not** a bot token — you still need
@@ -157,16 +157,20 @@ Two transports are supported; the same bot and commands work with either:
      token: "123456789:AAH...your_bot_token"
      # optional; omit to auto-capture your chat on first contact
      # chats: [123456789]
-     # proxy: true        # default; set false to hit api.telegram.org directly
+     # transport: bot-api   # default; Bot API uses the system proxy
+     # proxy: false         # set false to hit api.telegram.org directly
+     # proxy_url: socks5://127.0.0.1:9150   # optional explicit proxy
    ```
 
-   If `api.telegram.org` is unreachable, use the MTProto transport instead. Get
-   `api_id`/`api_hash` at [my.telegram.org](https://my.telegram.org) (any app
-   works; the bot itself signs in with its BotFather token):
+   If `api.telegram.org` is unreachable even through the proxy, use the MTProto
+   transport instead. Get `api_id`/`api_hash` at
+   [my.telegram.org](https://my.telegram.org) (any app works; the bot itself
+   signs in with its BotFather token):
 
    ```yaml
    telegram:
      token: "123456789:AAH...your_bot_token"
+     transport: mtproto
      api_id: 1234567
      api_hash: "0123456789abcdef0123456789abcdef"
      mtproto:
@@ -210,11 +214,7 @@ finish — long downloads take a while.
 
 Notes:
 
-- Without `telegram.mtproto` the bot talks to `api.telegram.org` **directly**.
-  A local `tg-ws-proxy` on `1443` speaks MTProto, not HTTPS, so it cannot be
-  used as an HTTP proxy. If you have a proxy that tunnels `api.telegram.org`,
-  set `telegram.proxy: true` and `telegram.proxy_url: http://127.0.0.1:PORT`
-  (or `socks5://...`) — this uses the Bot API, not MTProto.
+- By default the Bot API uses the **system proxy** (`HTTPS_PROXY`/`ALL_PROXY`/GNOME settings), like YouTube traffic. Set `telegram.proxy: false` to connect directly, or `telegram.proxy_url` to pin a proxy. The bot only uses MTProto when `telegram.transport: mtproto` is set — a `telegram.mtproto` block alone is ignored, and a local `tg-ws-proxy` on `1443` speaks MTProto, not HTTPS, so it cannot be used as an HTTP proxy.
 - If no chat is configured, the listener auto-captures the first chat that
   messages the bot and stores it in `config/telegram.json` (gitignored).
 - CLI operations (transfer, downloads, map export) automatically send a
@@ -301,8 +301,8 @@ Telegram automatically when it is configured.
 ```
 --config PATH      Config file (default: config/config.yaml)
 --output NAME      Output JSON for transfer results (default: tracks.json, relative paths go to logs/)
---no-proxy         Disable proxy (parsed and logged, but not wired into the clients yet)
---proxy-port N     Proxy port, 1080 ciadpi / 9150 Tor (parsed and logged, but not wired yet)
+--no-proxy         Connect directly, ignoring the system proxy and `ytmusic.proxy`
+--proxy-port N     Use socks5://127.0.0.1:N (e.g. 9150 for Tor); overrides config
 --log-level LEVEL  DEBUG|INFO|WARNING|ERROR|CRITICAL (default: INFO)
 --log-file NAME    Parsed but currently unused
 ```
@@ -314,6 +314,7 @@ main.py                 Entry point: parse args, logging, init clients, start CL
 src/cli.py              Interactive menu loop and command dispatch
 src/yamusic.py          Yandex Music client (transfer, downloads, playlist sync)
 src/ytmusic.py          YouTube Music client (ytmusicapi + yt-dlp downloads)
+src/proxy.py            System proxy discovery (env vars / GNOME settings)
 src/color.py            ANSI color helpers (auto-disabled by NO_COLOR=1)
 src/track.py            Track named tuple (artist, name)
 src/buildin.py          Buildin.ai MCP client (OAuth login, tool calls)
@@ -356,8 +357,10 @@ All paths are anchored to the repository root, so the CLI can be launched from a
 - **"missing 1 required positional argument: 'id'"** — a Yandex liked track with a broken artist reference; the exporter skips such tracks by design.
 - **YouTube Music returns empty results (no error)** — the YouTube auth has expired: account endpoints silently return the logged-out view. The app warns about this at startup. Re-export it (see [Re-exporting YouTube auth](#re-exporting-youtube-auth)).
 - **`Your cookie is missing the required value __Secure-3PAPISID`** — the exported headers didn't include the `cookie` header. Re-copy using **Copy as fetch (Node.js)** or *Copy request headers* — plain *Copy as fetch* strips cookies — and make sure the paste contains a line starting with `cookie:` (details in [Re-exporting YouTube auth](#re-exporting-youtube-auth)).
-- **All YouTube requests fail / time out** — the tool expects a SOCKS5 proxy on `127.0.0.1:1080`. Start ciadpi (or edit the proxy in `src/ytmusic.py`).
+- **All YouTube requests fail / time out** — check the route first: the app uses the system proxy (`HTTPS_PROXY`/`ALL_PROXY`/GNOME settings) when one is configured, otherwise it connects directly. Make sure your proxy or DPI-bypass (zapret/nfqws) is running, or pin one explicitly: `ytmusic: {proxy: socks5://127.0.0.1:9150}` in `config/config.yaml` (or run with `--proxy-port 9150`). `--no-proxy` forces a direct connection.
+- **`Sign in to confirm you're not a bot` in `logs/download_log_*.log`** — yt-dlp downloads reuse the `ytmusic.auth.cookie` header (exported to a temporary cookie file), so this means those cookies are expired/invalid or YouTube challenges the proxy's exit IP. Re-export the auth (see [Re-exporting YouTube auth](#re-exporting-youtube-auth)), make sure node ≥20 (or deno) is on `PATH`, or switch to another proxy exit.
 - **Downloads fail with HTTP 403 errors** — usually an outdated yt-dlp (the 2026.3.17 build failed every download; 2026.08.19 works). Update it: `uv lock --upgrade-package yt-dlp && uv sync`. Recent yt-dlp versions need node ≥20 (or deno) and fetch the EJS solver from GitHub on first run. The exact yt-dlp error is logged to `logs/download_log_<timestamp>.log` (see *Known issues* in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+- **Every track is reported as "Failed" within milliseconds** — two causes to check in `logs/download_log_<ts>.log`: `name 'sys' is not defined` (old bug, fixed — update the code) and `ffprobe and ffmpeg not found` / `✗ Cannot extract MP3 ...: ffmpeg not found`. The latter means ffmpeg is genuinely not installed: `sudo apt install ffmpeg`. The app warns about it at startup and skips MP3 downloads instead of downloading gigabytes that cannot be converted.
 - **`config/config.yaml` not found** — you must create it from `config/ex_config.yaml`; it is intentionally gitignored.
 - **Buildin login does not complete** — the flow needs a browser and a temporary `127.0.0.1` callback port, and must finish within 5 minutes. If the browser opened on another machine, copy the printed authorization URL to a local browser. Re-run `1` (Log in) to register a fresh callback.
 - **`Buildin session expired and cannot be refreshed`** — run `5` (Log out) then `1` (Log in).

@@ -3,7 +3,7 @@ import os
 from datetime import datetime
 from typing import Optional
 
-from . import color
+from . import color, paths
 from .yamusic import YaMusicHandle
 from .ytmusic import YTMusicClient
 from .buildin import BuildinClient, BuildinError
@@ -53,7 +53,6 @@ class CLI:
         "User: Saved Messages",
         "User: log out",
     ]
-
     def __init__(self, yamusic: YaMusicHandle, ytmusic: YTMusicClient,
                  buildin: BuildinClient, args,
                  telegram: Optional[TelegramClient] = None,
@@ -449,7 +448,10 @@ class CLI:
             print(f"  Transport:  {color.cyan('MTProto')} via {info['endpoint']}")
         else:
             print(f"  API base:   {info['api_base']}")
-            print(f"  Proxy:      {color.green('on') if info['proxy'] else color.red('off')}")
+            if info["proxy"]:
+                print(f"  Proxy:      {color.green('on')} ({info.get('proxy_url') or 'configured'})")
+            else:
+                print(f"  Proxy:      {color.red('off')} (direct)")
         print(f"  Chats:      {info['chats'] or color.yellow('(none — run Start listener to auto-capture)')}")
         allowed = info["allow"] if info["allow"] else "anyone (open)"
         print(f"  Allowed:    {allowed}")
@@ -459,8 +461,8 @@ class CLI:
                 print(color.yellow("  → MTProto connect failed. Check telegram.api_id / api_hash (my.telegram.org)"))
                 print(color.yellow("    and telegram.mtproto (host/port/secret, proxy running)."))
             else:
-                print(color.yellow("  → Can't reach api.telegram.org. If this network blocks Telegram,"))
-                print(color.yellow("    configure telegram.mtproto or run the listener on a machine that can reach it."))
+                print(color.yellow("  → Can't reach api.telegram.org. Check the system proxy, or set"))
+                print(color.yellow("    telegram.proxy_url / transport: mtproto if this network blocks Telegram."))
 
     def telegram_test(self) -> None:
         tg = self._need_telegram()
