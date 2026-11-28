@@ -5,6 +5,8 @@ config/browser.json
 config/buildin_tokens.json
 config/buildin_music.json
 config/google_drive_credentials.json
+config/*credential*.json
+config/*oauth*.json
 config/telegram.json
 config/telegram_mtproto.session*
 config/telegram_user.session*

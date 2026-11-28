@@ -8,7 +8,7 @@ from .yamusic import YaMusicHandle
 from .ytmusic import YTMusicClient
 from .buildin import BuildinClient, BuildinError
 from .buildin_maps import MapSyncError, export_maps, import_maps, write_imported_maps
-from .googledrive import GoogleDriveClient, GoogleDriveError
+from .googledrive import FOLDER_MIME, GoogleDriveClient, GoogleDriveError
 from .telegram import TelegramClient, TelegramError
 from .telegram_user import TelegramUserClient
 from .telegram_commands import create_handler
@@ -738,12 +738,15 @@ class CLI:
             return
 
         files = result.get("files") or []
+        if not result.get("folder_found", True):
+            print(color.red(f"Drive folder not found: '{folder}'"))
+            return
         if not files:
             print(color.yellow(f"No files in '{folder or 'My Drive root'}'."))
             return
         print(color.cyan(f"  Files in '{folder or 'My Drive root'}' — {len(files)} shown:"))
         for item in files:
-            kind = "folder" if item.get("mimeType") == "application/vnd.google-apps.folder" else item.get("mimeType", "")
+            kind = "folder" if item.get("mimeType") == FOLDER_MIME else item.get("mimeType", "")
             size = "" if kind == "folder" else self._fmt_size(item.get("size"))
             print(f"  {color.bold(item.get('name', '?'))}  {size}  {kind}")
             print(f"    id: {item.get('id')}  modified: {item.get('modifiedTime', '')}")

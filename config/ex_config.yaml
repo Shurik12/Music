@@ -84,4 +84,5 @@ ytmusic_download_dir: downloads
 #     folder: Music          # default Drive folder for uploads (created on demand)
 #     # scopes: [https://www.googleapis.com/auth/drive]   # default; narrow if needed
 #     # credentials_file: config/google_drive_credentials.json  # instead of id/secret
+#     # proxy: system        # like ytmusic.proxy: URL | system | false; absent = auto
 

@@ -25,23 +25,24 @@ from typing import Dict, Optional
 import sys
 
 
-def _resolve_proxy(ytmusic_config: Dict, args) -> Optional[str]:
-    """Pick the proxy URL for YouTube traffic; CLI flags win over config.
+def _resolve_proxy(section: Dict, args, key: str = "ytmusic") -> Optional[str]:
+    """Pick the proxy URL for an API section; CLI flags win over config.
 
-    Precedence: `--no-proxy` (direct) → `--proxy-port N` → `ytmusic.proxy` →
+    Precedence: `--no-proxy` (direct) → `--proxy-port N` → `<key>.proxy` →
     the system proxy (environment variables, then GNOME settings).
 
-    `ytmusic.proxy` may be a URL, `system`/`auto` to use the system proxy
+    `<key>.proxy` may be a URL, `system`/`auto` to use the system proxy
     explicitly, or `false`/empty to force a direct connection (useful when a
     transparent DPI-bypass such as zapret is in use and the system proxy should
-    be ignored). `None` means a direct connection.
+    be ignored). `None` means a direct connection. Used for `ytmusic` and
+    `google_drive`; Yandex Music always connects directly.
     """
     if args.no_proxy:
         return None
     if args.proxy_port:
         return f"socks5://127.0.0.1:{args.proxy_port}"
-    if "proxy" in ytmusic_config:
-        proxy = ytmusic_config.get("proxy")
+    if "proxy" in section:
+        proxy = section.get("proxy")
         if proxy is True:
             return system_proxy()
         if proxy in (None, "", False):
@@ -50,7 +51,7 @@ def _resolve_proxy(ytmusic_config: Dict, args) -> Optional[str]:
             return system_proxy()
         if not isinstance(proxy, str):
             raise ValueError(
-                "config 'ytmusic.proxy' must be a proxy URL string, "
+                f"config '{key}.proxy' must be a proxy URL string, "
                 "'system', or false (e.g. socks5://127.0.0.1:1080)"
             )
         return proxy
@@ -138,9 +139,14 @@ def main() -> None:
         google_drive_config = config.get("google_drive") or {}
         if not isinstance(google_drive_config, dict):
             raise ValueError("config 'google_drive' section must be a mapping")
+        gd_proxy = _resolve_proxy(google_drive_config, args, "google_drive")
+        logger.info(
+            "Google Drive proxy: %s", gd_proxy or "none (direct connection)"
+        )
         google_drive = GoogleDriveClient(
             google_drive_config,
             config_path=paths.resolve_config(args.config),
+            proxy=gd_proxy,
         )
         logger.info(
             "Google Drive: %s",

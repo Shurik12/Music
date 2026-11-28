@@ -51,7 +51,7 @@ All runtime paths live in `src/paths.py` and are anchored to `PROJECT_ROOT` (the
 7. `_resolve_proxy()` (main.py) picks the YouTube route: `--no-proxy` → `--proxy-port N` → explicit `ytmusic.proxy` → the system proxy (`src/proxy.py`: env vars, then GNOME settings). `YTMusicClient(..., proxy=...)` (src/ytmusic.py:55) builds a `requests.Session` with `trust_env=False` (so only the resolved value counts; `None` = direct), then `YTMusic(auth=...)` using the headers from `ytmusic.auth` in `config.yaml` (falling back to `str(paths.browser_auth_file())`, i.e. `config/browser.json`), and runs `_check_auth()` (src/ytmusic.py:89), which probes `get_account_info()` and warns — without aborting startup — if the auth is expired or unverifiable (`self.auth_source` names the source). The download log file is created per instance by `_setup_download_logger()` (src/ytmusic.py:72).
 8. `BuildinClient` (src/buildin.py:130) is constructed from `buildin.mcp_url` but performs **no network access** until a Buildin command is used.
 9. `TelegramClient(telegram_config)` (src/telegram.py) is built from the optional `telegram:` config section; performs **no network access** until a Telegram command is used. When unconfigured (no `telegram.token`) it is inert. `TelegramUserClient(telegram_config)` (src/telegram_user.py) is built alongside it for the user-account session (Saved Messages); it is equally lazy and does not connect at startup.
-10. `GoogleDriveClient(google_drive_config, config_path=...)` (src/googledrive.py) reads the `google_drive:` section and the managed `google_drive_token:` block; **no network access** and no Google-library import until a Drive command is used. Unconfigured → the Drive menu reports it.
+10. `GoogleDriveClient(google_drive_config, config_path=..., proxy=...)` (src/googledrive.py) reads the `google_drive:` section and the managed `google_drive_token:` block, with the proxy resolved by `_resolve_proxy` like YouTube; **no network access** and no Google-library import until a Drive command is used. Unconfigured → the Drive menu reports it.
 11. `CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user, google_drive=...)` (src/cli.py) — blocking interactive loop; `KeyboardInterrupt` exits cleanly.
 
 Any exception in startup is caught in `main.py:83`, logged with traceback, exit code 1.
@@ -189,25 +189,36 @@ Config (`config/config.yaml`):
 
 * `google_drive:` — user-managed `client_id`, `client_secret`, `folder`
   (default `Music`), optional `scopes` (default full
-  `https://www.googleapis.com/auth/drive`), optional `credentials_file`.
+  `https://www.googleapis.com/auth/drive`), optional `credentials_file`,
+  optional `proxy` (`URL | system | false`; absent = system proxy, resolved by
+  `main._resolve_proxy` exactly like `ytmusic.proxy`).
   `GOOGLE_DRIVE_CLIENT_ID` / `GOOGLE_DRIVE_CLIENT_SECRET` override the first two.
 * `google_drive_token:` — app-managed block written via
   `src/config.update_section()`; keeps only the fields Google's credentials
   object needs (`token`, `refresh_token`, `token_uri`, `client_id`,
-  `client_secret`, `scopes`, `universe_domain`, `expiry`) plus `account`.
+  `client_secret`, `scopes`, `universe_domain`, `expiry`) plus `account`. The
+  parsed block is cached per process (`GoogleDriveTokenStore.load`) because
+  `config.yaml` also holds the large YouTube auth block.
+
+Drive requests do not rely on `httplib2`'s environment-only proxy detection:
+`_proxy_info()` converts the resolved URL (HTTP/SOCKS4/SOCKS5) into an
+`httplib2.ProxyInfo` and `_build_service()` wraps `httplib2.Http` in
+`AuthorizedHttp`. Token revocation uses the same resolved proxy and sends the
+token in the POST body (not the query string).
 
 | Method | Purpose |
 |--------|---------|
 | `configured` / `is_authorized()` / `status()` | Local state only (no network) |
 | `login()` | `InstalledAppFlow.run_local_server(port=0, access_type='offline', prompt='consent')`; reads the account email; persists the token |
 | `logout()` | POST to `oauth2.googleapis.com/revoke`, then clears the managed block |
-| `_credentials()` / `service()` | Load the stored token, refresh it when expired (writing the refreshed token back), build a cached Drive v3 service |
+| `_credentials()` / `service()` | Load the stored token, refresh it when expired (writing the refreshed token back), build a cached Drive v3 service through the resolved proxy |
 | `about()` | Account email/name + storage quota |
-| `find_folder(name, parent_id)` | Lookup only (no creation) |
+| `find_folder(name, parent_id)` / `find_folder_path(name)` | Lookup only (no creation); the path variant walks `A/B` segments |
 | `ensure_folder(name, parent_id)` / `resolve_folder(name)` | Create when missing; `resolve_folder` accepts `A/B` paths and `''`/`None` = Drive root |
-| `list_files(folder_name, folder_id, page_size, page_token, query, folders_only)` | Paginated listing, ordered folders-first by name; a raw `query` without a folder searches all of Drive |
-| `upload_file(path, folder_id, name, mime_type)` | Resumable upload above 5 MB; returns `id, name, size, webViewLink` |
-| `upload_directory(local_dir, folder_name)` | Mirrors the local tree, creating sub-folders; per-file failures are collected, transient `.tmp`/`.part` files skipped |
+| `find_file(name, parent_id)` | First non-folder file with that name in the folder |
+| `list_files(folder_name, folder_id, page_size, page_token, query, folders_only)` | Paginated listing, ordered folders-first by name; `A/B` paths resolved by lookup; `folder_found: False` distinguishes a wrong path from an empty folder; a raw `query` without a folder searches all of Drive |
+| `upload_file(path, folder_id, name, mime_type)` | Resumable upload above 5 MB; a same-named file in the target folder is updated in place instead of duplicated |
+| `upload_directory(local_dir, folder_name)` | Mirrors the local tree, creating sub-folders; updates existing names, collects per-file failures, skips transient `.tmp`/`.part` files |
 
 ### src/telegram.py — `TelegramClient`
 
@@ -308,7 +319,7 @@ are independent: different session files, separate connections.
 `export_maps` (src/buildin_maps.py:53): local YAML → desired records → ensure page/database → query existing records → create/update in batches of 50 via `buildin_mutate_database` (idempotency key per batch) → report unchanged/orphaned. `import_maps` (src/buildin_maps.py:114): `ensure_resources` → `buildin_query_database` paginated → validate platform/external id/kind → return maps + diffs → CLI confirmation → `write_imported_maps` writes both YAML files atomically with `.bak` backups (a platform with no Buildin records keeps its local file).
 
 ### 10. Google Drive backup
-`CLI.google_drive_login` → `GoogleDriveClient.login`: `InstalledAppFlow` (Desktop-app client) → browser consent → local `127.0.0.1` callback → token saved to `config.yaml` (`google_drive_token`, managed block) with the account email. `google_drive_list` → `list_files` (folder resolved by name, no implicit creation). `google_drive_upload_file` → `resolve_folder` (creates `A/B` path segments as needed) → `upload_file` (resumable >5 MB). `google_drive_upload_directory` → `upload_directory` mirrors `<ytmusic_download_dir>` with sub-folders, skips transient files, collects per-file errors, and sends a Telegram completion notice when configured. Expired access tokens are refreshed transparently and the refreshed token is written back; a revoked/expired refresh token raises `GoogleDriveError` telling the user to log in again.
+`CLI.google_drive_login` → `GoogleDriveClient.login`: `InstalledAppFlow` (Desktop-app client) → browser consent → local `127.0.0.1` callback → token saved to `config.yaml` (`google_drive_token`, managed block) with the account email. `google_drive_list` → `list_files` (folder path resolved by lookup; `folder_found=False` → "folder not found"). `google_drive_upload_file` → `resolve_folder` (creates `A/B` path segments as needed) → `upload_file` (resumable >5 MB; a same-named file is updated in place). `google_drive_upload_directory` → `upload_directory` mirrors `<ytmusic_download_dir>` with sub-folders, updates existing names, skips transient files, collects per-file errors, and sends a Telegram completion notice when configured. All Drive requests go through the proxy resolved by `main._resolve_proxy`. Expired access tokens are refreshed transparently and the refreshed token is written back; a revoked/expired refresh token raises `GoogleDriveError` telling the user to log in again.
 
 ## File schemas
 
@@ -339,7 +350,7 @@ All YAML in the repo uses UTF-8 with `allow_unicode=True` (Cyrillic/Georgian tit
 - **YouTube Music** (`ytmusicapi` 1.11.5): browser-cookie auth via `ytmusic.auth` in `config/config.yaml` (legacy `config/browser.json` fallback); requests use the system proxy when one is configured, an explicit `ytmusic.proxy`, or `--proxy-port`, and go direct with `--no-proxy` / `ytmusic.proxy: false`.
 - **yt-dlp** (2026.08.19, keep it current) + **ffmpeg**: download & MP3 transcode; uses the same resolved proxy as the API client (system proxy by default, `''` = direct) and the same account cookies (`ytmusic.auth.cookie` → temporary 0600 cookie file in `logs/`). Options are passed in code — the Python API does **not** read `~/.config/yt-dlp/config`. YouTube extraction additionally requires a JS runtime (`node` ≥20 or `deno`; default is `deno` only, the code enables both) plus the EJS solver script (`remote_components: ['ejs:github']`, fetched from GitHub once and then cached).
 - **Buildin.ai MCP** (`https://mcp.buildin.ai/message`): optional; direct HTTPS (no SOCKS5), OAuth 2.1 with dynamic client registration and PKCE, no API key. Only used when a Buildin command is invoked.
-- **Google Drive API** (`google-api-python-client` + `google-auth-oauthlib`): optional; OAuth 2.0 Desktop-app client, scope `https://www.googleapis.com/auth/drive` by default, token in `config/config.yaml` (`google_drive_token`). Only used when a Drive command is invoked; uploads go through the same `requests`/`httplib2` stack, which honours the environment proxy (`HTTPS_PROXY`/`ALL_PROXY`), unlike Yandex which is pinned direct.
+- **Google Drive API** (`google-api-python-client` + `google-auth-oauthlib`): optional; OAuth 2.0 Desktop-app client, scope `https://www.googleapis.com/auth/drive` by default, token in `config/config.yaml` (`google_drive_token`). Only used when a Drive command is invoked. Drive traffic uses the same resolved route as YouTube (`main._resolve_proxy` → `google_drive.proxy` / system proxy / `--no-proxy` / `--proxy-port`), passed explicitly to `httplib2` (HTTP, SOCKS4 or SOCKS5); the token-revoke POST uses the same proxy.
 
 ## Known issues / tech debt
 
@@ -355,3 +366,4 @@ All YAML in the repo uses UTF-8 with `allow_unicode=True` (Cyrillic/Georgian tit
 10. `make clean` removes `__pycache__` only; `downloads/` cleanup is manual.
 11. **Buildin map sync has no record deletion.** `BuildinClient` is generic, and `src/buildin_maps.py` adds the playlist-map workflow; the Buildin MCP API exposes no record-deletion tool, so removing a playlist locally leaves an orphan in Buildin (export reports it) that must be deleted in the UI. Importing keeps a platform's local YAML file when Buildin has no records for that platform, to avoid accidental wipes.
 12. **Google Drive scope trap.** Tokens minted with a narrower scope (e.g. the read-only `drive.metadata.readonly` from the quickstart example) authenticate fine but fail uploads with HTTP 403 `insufficientPermissions`. Log out and log in again after changing `google_drive.scopes`. Also, an OAuth consent screen left in *Testing* mode expires refresh tokens after 7 days — the CLI then asks for a new login.
+13. **Drive uploads replace same-named files.** `upload_file` updates an existing file with the same name in the target folder (no duplicates on repeated backups), which also means a manually edited file with that name is overwritten — upload into a dedicated folder (`google_drive.folder`, default `Music`) to keep the blast radius small.
