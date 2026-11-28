@@ -1,12 +1,13 @@
 import logging
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from . import paths
 
 
-def setup_logging(log_level: str = "INFO", output_file: Optional[str] = None) -> None:
-    """Setup logging to file only (no console output)."""
+def setup_logging(log_level: str = "INFO", output_file: Optional[str] = None) -> Path:
+    """Setup logging to file only (no console output); returns the log file path."""
     log_dir = paths.LOGS_DIR
     log_dir.mkdir(exist_ok=True)
 
@@ -26,7 +27,7 @@ def setup_logging(log_level: str = "INFO", output_file: Optional[str] = None) ->
     logger.info("Logging initialized. Log file: %s", log_file)
     if output_file:
         logger.info("Output file for results: %s", output_file)
-    
+    return log_file
     
 def get_logger(name: str) -> logging.Logger:
     """Get a logger instance for a specific module"""

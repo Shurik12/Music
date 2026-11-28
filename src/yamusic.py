@@ -2,6 +2,7 @@ import os
 import yaml
 from yandex_music import Client, Playlist
 from yandex_music.utils.difference import Difference
+from yandex_music.utils.request import Request
 from typing import List, Set
 
 from .track import Track
@@ -9,9 +10,23 @@ from . import paths
 from tqdm import tqdm
 
 
+class _DirectRequest(Request):
+    """Yandex Music request helper that never uses a proxy.
+
+    ``yandex_music`` merges the ``*_proxy`` environment variables when no
+    explicit proxy is set, which breaks Yandex Music when the system proxy is
+    meant for YouTube (wrong region, or TLS resets). Empty per-scheme proxies
+    keep ``requests`` from merging the environment and connect directly.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.proxies = {"http": "", "https": ""}
+
+
 class YaMusicHandle:
     def __init__(self, token: str):
-        self.client = Client(token).init()
+        self.client = Client(token, request=_DirectRequest()).init()
 
     def export_liked_tracks(self) -> List[Track]:
         tracks = self.client.users_likes_tracks().tracks

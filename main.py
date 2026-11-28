@@ -14,12 +14,46 @@ from src import (
     BuildinClient,
     TelegramClient,
     TelegramUserClient,
-    YandexDiskClient,
     CLI
 )
 from src.buildin import DEFAULT_MCP_URL
 from src import paths
+from src.proxy import system_proxy
 from pathlib import Path
+from typing import Dict, Optional
+import sys
+
+
+def _resolve_proxy(ytmusic_config: Dict, args) -> Optional[str]:
+    """Pick the proxy URL for YouTube traffic; CLI flags win over config.
+
+    Precedence: `--no-proxy` (direct) → `--proxy-port N` → `ytmusic.proxy` →
+    the system proxy (environment variables, then GNOME settings).
+
+    `ytmusic.proxy` may be a URL, `system`/`auto` to use the system proxy
+    explicitly, or `false`/empty to force a direct connection (useful when a
+    transparent DPI-bypass such as zapret is in use and the system proxy should
+    be ignored). `None` means a direct connection.
+    """
+    if args.no_proxy:
+        return None
+    if args.proxy_port:
+        return f"socks5://127.0.0.1:{args.proxy_port}"
+    if "proxy" in ytmusic_config:
+        proxy = ytmusic_config.get("proxy")
+        if proxy is True:
+            return system_proxy()
+        if proxy in (None, "", False):
+            return None
+        if isinstance(proxy, str) and proxy.strip().lower() in ("system", "auto", "true"):
+            return system_proxy()
+        if not isinstance(proxy, str):
+            raise ValueError(
+                "config 'ytmusic.proxy' must be a proxy URL string, "
+                "'system', or false (e.g. socks5://127.0.0.1:1080)"
+            )
+        return proxy
+    return system_proxy()
 
 
 def main() -> None:
@@ -34,7 +68,7 @@ def main() -> None:
     # All output paths are anchored to the repo root via paths.resolve()
     args.output = str(paths.resolve(args.output))
     
-    setup_logging(args.log_level, args.output)
+    log_file = setup_logging(args.log_level, args.output)
     logger = get_logger(__name__)
     
     try:
@@ -45,9 +79,6 @@ def main() -> None:
         logger.info("Starting Yandex.Music to YouTube Music transfer")
         logger.info(f"Config file: {paths.resolve_config(args.config)}")
         logger.info(f"Output file: {args.output}")
-        logger.info(f"Proxy enabled: {not args.no_proxy}")
-        if not args.no_proxy:
-            logger.info(f"Proxy port: {args.proxy_port}")
         
         ytmusic_download_dir = paths.resolve(
             config.get("ytmusic_download_dir", paths.DOWNLOAD_DIR)
@@ -65,7 +96,12 @@ def main() -> None:
         yt_auth = ytmusic_config.get("auth")
         if yt_auth is not None and not isinstance(yt_auth, dict):
             raise ValueError("config 'ytmusic.auth' must be a mapping of HTTP headers")
-        ytmusic = YTMusicClient(str(ytmusic_download_dir), auth=yt_auth)
+        yt_proxy = _resolve_proxy(ytmusic_config, args)
+        logger.info(
+            "YouTube Music proxy: %s",
+            yt_proxy or "none (direct connection)",
+        )
+        ytmusic = YTMusicClient(str(ytmusic_download_dir), auth=yt_auth, proxy=yt_proxy)
         
         logger.info("Successfully initialized music clients")
         
@@ -95,15 +131,8 @@ def main() -> None:
             "configured" if telegram_user.configured else "not configured (no telegram.api_id/api_hash)",
         )
 
-        # Yandex Disk (REST); lazy — no network until a command uses it.
-        yandex_disk = YandexDiskClient(config_path=paths.resolve_config(args.config))
-        logger.info(
-            "Yandex Disk: %s",
-            "configured" if yandex_disk.is_authorized() else "not logged in (use Yandex Disk → Log in)",
-        )
-
         # Start CLI interface
-        cli = CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user, yandex_disk=yandex_disk)
+        cli = CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user)
         cli.run()
         
         logger.info("Transfer completed successfully")
@@ -113,6 +142,10 @@ def main() -> None:
         exit(0)
     except Exception as e:
         logger.error(f"Application error: {e}", exc_info=True)
+        # Logging is file-only, so a startup failure would otherwise be silent
+        # and `make run` would just exit with status 1.
+        print(f"ERROR: {type(e).__name__}: {e}", file=sys.stderr)
+        print(f"       Full traceback: {log_file}", file=sys.stderr)
         exit(1)
 
 

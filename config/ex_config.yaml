@@ -6,6 +6,18 @@ yamusic_token: "your_yandex_token"
 # Yandex Music downloads ignore this and always use ./downloads.
 ytmusic_download_dir: downloads
 
+# Proxy for YouTube Music API calls and yt-dlp downloads. When this key is
+# absent the app uses the system proxy if one is configured — the standard
+# HTTPS_PROXY/HTTP_PROXY/ALL_PROXY environment variables, falling back to the
+# GNOME proxy settings — and connects directly otherwise. Set an explicit URL to
+# pin a specific proxy, `system` to force auto-detection, or `false` to always
+# connect directly (e.g. when DPI is bypassed at the packet level by
+# zapret/nfqws/GoodbyeDPI and the system proxy should be ignored).
+#   ytmusic:
+#     proxy: socks5://127.0.0.1:9150
+# CLI flags override it: `--no-proxy` forces a direct connection, `--proxy-port N`
+# uses socks5://127.0.0.1:N.
+
 # YouTube Music browser auth. The app writes (and refreshes) this managed block
 # from `ytmusicapi browser --file config/browser.json` via:
 #   uv run python -m src.config_tools inline-browser
@@ -29,20 +41,24 @@ ytmusic_download_dir: downloads
 # token from @BotFather, and fill it in below. Off until used — startup makes no
 # Telegram requests. Chats are auto-captured on first contact (saved to
 # config/telegram.json, gitignored); or list known chat ids under `chats`.
-# A `proxy: false` line disables the app's SOCKS5 proxy for Telegram.
+# The Bot API uses the system proxy by default (like YouTube); set `proxy: false`
+# to connect directly, or `proxy_url` to pin a specific proxy.
 # telegram:
 #   token: "123456789:AAH...your_bot_token"
 #   chats: [123456789]
-#   proxy: true            # default; set false to hit api.telegram.org directly
-#   # proxy_url: http://127.0.0.1:1443              # default (HTTP CONNECT proxy); use socks5://... for a SOCKS5 one
-#   # api_base: https://api.telegram.org            # default; override if needed
+#   transport: bot-api     # default; use "mtproto" for the MTProto transport
+#   # proxy: false         # set false to hit api.telegram.org directly
+#   # proxy_url: socks5://127.0.0.1:9150   # optional explicit proxy
+#   # api_base: https://api.telegram.org   # default; override if needed
 #
-# If api.telegram.org is blocked on your network, route the Bot API through an
-# MTProto proxy instead (Telethon transport). The proxy secret is NOT a bot
-# token — you still need `token` above, plus api_id/api_hash from my.telegram.org
-# (any app works; a bot logs in with its BotFather token).
+# If api.telegram.org is blocked even through the proxy, route the bot through
+# an MTProto proxy instead (Telethon transport): set `transport: mtproto` plus
+# the `mtproto:` block. The proxy secret is NOT a bot token — you still need
+# `token` above, plus api_id/api_hash from my.telegram.org (any app works; a bot
+# logs in with its BotFather token).
 # telegram:
 #   token: "123456789:AAH...your_bot_token"
+#   transport: mtproto
 #   api_id: 1234567
 #   api_hash: "0123456789abcdef0123456789abcdef"
 #   phone: "+79001234567"       # optional: used by the user-account session
@@ -55,12 +71,4 @@ ytmusic_download_dir: downloads
 # number and stores its authorization in config/telegram_user.session
 # (gitignored). It is what gives access to Saved Messages and your dialogs —
 # a bot account cannot see them.
-
-# Optional: Yandex Disk. The app writes the OAuth credentials into this file
-# under `yandex_disk.auth` (a managed block between marker comments — do not
-# edit inside it). `1` (Log in) in the Yandex Disk menu runs a device flow:
-# it prints a URL + short code, you approve on yandex.com, and the token is
-# stored + auto-refreshed. `YANDEX_DISK_TOKEN` overrides the stored token for
-# headless runs.
-# yandex_disk: {}
 

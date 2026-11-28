@@ -1,4 +1,9 @@
+import atexit
+import json
 import os
+import shutil
+import sys
+import time
 import logging
 from contextlib import contextmanager
 from datetime import datetime
@@ -17,6 +22,9 @@ from .track import Track
 # Special YouTube playlist IDs handled in code; both are skipped in
 # distribution/download flows.
 EXCLUDED_PLAYLIST_IDS = frozenset({"LM", "SE"})
+
+# Domain used when exporting browser cookies into a Netscape cookie file.
+YOUTUBE_COOKIE_DOMAIN = ".youtube.com"
 
 # Module-level loggers (handlers attached in YTMusicClient.__init__ via _setup_download_logger)
 file_logger = logging.getLogger(f"{__name__}.file")
@@ -56,14 +64,28 @@ class YTMusicClient:
         self,
         download_dir: str = str(paths.DOWNLOAD_DIR),
         auth: Optional[Dict[str, str]] = None,
+        proxy: Optional[str] = None,
     ):
         self._setup_download_logger()
         self.download_dir = download_dir
+        # Proxy for YouTube traffic (e.g. "socks5://127.0.0.1:9150"), resolved
+        # by main._resolve_proxy (explicit config, CLI flag or the system
+        # proxy). `None` means a direct connection — the case for transparent
+        # DPI-bypass tools (zapret/nfqws, GoodbyeDPI) that work at the packet
+        # level and expose no proxy port.
+        self.proxy = proxy
+        # yt-dlp needs ffmpeg to extract MP3; check once so a run does not
+        # download thousands of files only to fail during post-processing.
+        self.ffmpeg_available = shutil.which("ffmpeg") is not None
+        if not self.ffmpeg_available:
+            print(
+                "WARNING: ffmpeg not found on PATH — MP3 extraction will fail.\n"
+                "         Install it (e.g. sudo apt install ffmpeg) before downloading."
+            )
+            file_logger.warning("ffmpeg not found on PATH; audio post-processing will fail")
         session = requests.Session()
-        session.proxies = {
-            "http": "socks5://127.0.0.1:1080",
-            "https": "socks5://127.0.0.1:1080"
-        }
+        if self.proxy:
+            session.proxies = {"http": self.proxy, "https": self.proxy}
         session.trust_env = False
 
         # Browser auth headers come from config.yaml (`ytmusic.auth`) when
@@ -75,6 +97,17 @@ class YTMusicClient:
         else:
             self.auth_source = str(self.auth_file)
             auth_arg = str(self.auth_file)
+
+        # yt-dlp needs the same browser cookies as ytmusicapi, otherwise YouTube
+        # answers the proxy/datacenter IP with "Sign in to confirm you're not a
+        # bot" for every download. yt-dlp only accepts cookies from a Netscape
+        # file, so export the `cookie` header into a per-run 0600 temp file.
+        cookie_header = self._extract_cookie_header(auth_arg)
+        self.cookie_file = self._write_cookie_file(cookie_header) if cookie_header else None
+        file_logger.info(
+            "yt-dlp cookies: %s",
+            self.cookie_file or "none (no YouTube cookie header)",
+        )
 
         self.ytmusic = YTMusic(
             auth=auth_arg,
@@ -94,6 +127,62 @@ class YTMusicClient:
         file_logger.handlers.clear()
         file_logger.addHandler(file_handler)
 
+    @staticmethod
+    def _extract_cookie_header(auth_arg: Union[str, Dict[str, str]]) -> Optional[str]:
+        """Return the YouTube ``cookie`` header from config or browser.json."""
+        if isinstance(auth_arg, dict):
+            data: Any = auth_arg
+        else:
+            try:
+                with open(auth_arg, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                return None
+        if not isinstance(data, dict):
+            return None
+        for key in ("cookie", "Cookie"):
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        return None
+
+    def _write_cookie_file(self, cookie_header: str) -> Optional[str]:
+        """Export the auth cookies as a Netscape cookie file for yt-dlp.
+
+        yt-dlp only accepts cookies from a file (or a browser profile). The file
+        is created with mode 0600 under ``logs/`` (gitignored) and removed on
+        exit; it is regenerated on every run.
+        """
+        expires = int(time.time()) + 365 * 24 * 3600
+        entries = []
+        for part in cookie_header.split(";"):
+            name, sep, value = part.strip().partition("=")
+            if not sep or not name.strip():
+                continue
+            entries.append(
+                "\t".join(
+                    [YOUTUBE_COOKIE_DOMAIN, "TRUE", "/", "TRUE", str(expires),
+                     name.strip(), value.strip()]
+                )
+            )
+        if not entries:
+            return None
+        path = paths.LOGS_DIR / f"yt_dlp_cookies_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("# Netscape HTTP Cookie File\n")
+            f.write("# Generated from ytmusic.auth.cookie; do not commit.\n\n")
+            f.write("\n".join(entries) + "\n")
+        atexit.register(self._remove_cookie_file, path)
+        return str(path)
+
+    @staticmethod
+    def _remove_cookie_file(path: Path) -> None:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
     def _check_auth(self) -> None:
         """Probe the account endpoint; expired auth silently returns logged-out data."""
         try:
@@ -112,9 +201,10 @@ class YTMusicClient:
             )
             return
         except Exception as e:
+            route = f"proxy {self.proxy}" if self.proxy else "direct connection (no proxy)"
             print(
                 f"WARNING: Could not verify YouTube Music authentication ({type(e).__name__}: {e}).\n"
-                f"         Check network/proxy (SOCKS5 127.0.0.1:1080) and {self.auth_source}."
+                f"         Check network ({route}) and {self.auth_source}."
             )
             file_logger.warning(f"YouTube Music auth check failed: {type(e).__name__}: {e}")
             return
@@ -486,6 +576,13 @@ class YTMusicClient:
         """
         output_path = output_path or self.download_dir
 
+        if format_type == "mp3" and not self.ffmpeg_available:
+            file_logger.error(
+                f"  ✗ Cannot extract MP3 for {video_id}: ffmpeg not found "
+                "(install it: sudo apt install ffmpeg)"
+            )
+            return None
+
         @contextmanager
         def suppress_output():
             """Context manager to suppress stdout and stderr"""
@@ -509,9 +606,6 @@ class YTMusicClient:
         
         # Configure yt-dlp options
         ydl_opts = {
-            # Proxy configuration
-            'proxy': 'socks5://127.0.0.1:1080',
-            
             # Headers
             'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0',
             'referer': 'https://music.youtube.com',
@@ -546,6 +640,17 @@ class YTMusicClient:
             'low': '64'
         }
         ydl_opts['postprocessors'][0]['preferredquality'] = quality_map.get(quality, '0')
+        
+        # Route yt-dlp through the same proxy as the API session. The empty
+        # string forces a direct connection when no proxy is configured, so an
+        # inherited *_proxy environment variable cannot make yt-dlp and the API
+        # client take different routes.
+        ydl_opts['proxy'] = self.proxy or ''
+
+        # Use the same account cookies as the API session; without them YouTube
+        # rejects downloads from a proxy/datacenter IP with a bot check.
+        if self.cookie_file:
+            ydl_opts['cookiefile'] = self.cookie_file
         
         # Add progress hooks if provided
         if progress_hooks:
