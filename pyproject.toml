@@ -13,4 +13,7 @@ dependencies = [
     "yt-dlp",
     "telethon>=1.45.0",
     "qrcode>=8.2",
+    "google-api-python-client>=2.202.0",
+    "google-auth>=2.63.1",
+    "google-auth-oauthlib>=1.5.0",
 ]

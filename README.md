@@ -11,6 +11,7 @@ It can:
 - Download Yandex Music playlists / liked tracks as MP3 via the `yandex-music` API.
 - Track already-downloaded tracks per playlist with `track_map_*.yaml` files (resumable downloads).
 - Optional **Buildin.ai** integration over MCP (OAuth login, generic tool browser) as a foundation for music ↔ Buildin workflows.
+- Optional **Google Drive** backup (OAuth login, list files, upload files or a whole downloads folder).
 - Optional **Telegram bot** (Bot API): push notifications after sync/downloads and run commands (`/transfer`, `/download`, …) from a chat.
 
 ## Requirements
@@ -24,11 +25,13 @@ It can:
   - Yandex Music OAuth token (`yamusic_token`)
   - Telegram bot token / api_id / api_hash / MTProxy secret (optional)
   - YouTube Music browser auth (`ytmusic.auth` in `config/config.yaml`; legacy `config/browser.json` is still accepted)
+  - Google Drive OAuth client id/secret (optional; `google_drive` in `config/config.yaml`)
 
 Dependencies are managed with [uv](https://docs.astral.sh/uv/) — declared in `pyproject.toml`, pinned in `uv.lock`:
 
 ```
 yandex-music  ytmusicapi  tqdm  pyyaml  requests[socks]  yt-dlp  telethon  qrcode
+google-api-python-client  google-auth  google-auth-oauthlib
 ```
 
 ## Setup
@@ -63,6 +66,10 @@ buildin:                          # optional; `auth` is written by the app
   mcp_url: https://mcp.buildin.ai/message
 ytmusic:                          # managed block; written by src.config_tools
   auth: {cookie: "__Secure-3PAPISID=...", authorization: "SAPISIDHASH ..."}
+google_drive:                     # optional; token written by the app
+  client_id: "...apps.googleusercontent.com"
+  client_secret: "..."
+  folder: Music                   # default Drive folder for uploads
 ```
 
 ### Buildin.ai (optional)
@@ -224,13 +231,48 @@ Notes:
 
 `config/telegram.json` holds the chat allow-list — no secret, but gitignored.
 
+### Google Drive (optional)
+
+The Google Drive integration is off until you use it — startup makes no Drive
+requests. To enable it:
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create (or
+   reuse) a project and **enable the Google Drive API**.
+2. Create an **OAuth client ID** of type **Desktop app** and copy its
+   `client_id`/`client_secret` into `config/config.yaml`:
+
+   ```yaml
+   google_drive:
+     client_id: "....apps.googleusercontent.com"
+     client_secret: "..."
+     folder: Music            # default Drive folder for uploads (created on demand)
+     # scopes: [https://www.googleapis.com/auth/drive]   # optional override
+     # credentials_file: config/google_drive_credentials.json  # alternative to id/secret
+   ```
+
+   `GOOGLE_DRIVE_CLIENT_ID` / `GOOGLE_DRIVE_CLIENT_SECRET` override the config.
+
+3. Choose mode **5 (Google Drive)** and run **1 (Log in)**. The app opens the
+   browser (temporary `127.0.0.1` callback) and stores the OAuth token in
+   `config/config.yaml` under `google_drive_token` — an app-managed block between
+   marker comments, mode `0600`, gitignored. Only the fields the Google
+   credentials object needs are kept, plus the account email for `status`.
+   Tokens refresh automatically and are written back in place.
+
+The default scope is the full `https://www.googleapis.com/auth/drive` — uploads
+go into folders you already created (e.g. `Music`), which the narrower
+`drive.file` scope cannot see. Narrow it via `google_drive.scopes` if your
+workflow only touches app-created files.
+
+**5 (Log out)** revokes the token at Google and clears the block.
+
 ## Usage
 
 ```bash
 uv run main.py             # or: make run
 ```
 
-The tool is an interactive menu. Pick an API mode (YouTube Music, Yandex Music, Buildin AI or Telegram), then issue commands.
+The tool is an interactive menu. Pick an API mode (YouTube Music, Yandex Music, Buildin AI, Telegram or Google Drive), then issue commands.
 
 ### YouTube Music mode
 
@@ -296,6 +338,24 @@ see them.
 CLI operations (transfer, downloads, map export) also push a notification to
 Telegram automatically when it is configured.
 
+### Google Drive mode
+
+Requires the `google_drive:` section in `config/config.yaml` (see [Google Drive (optional)](#google-drive-optional)).
+
+| # | Command | What it does |
+|---|---------|--------------|
+| 1 | Log in | Browser OAuth; token saved to `config.yaml` (`google_drive_token`) |
+| 2 | Status | Prints OAuth state, account, token expiry and Drive storage usage |
+| 3 | List files | Prompts for a Drive folder name (blank = the configured folder) and lists its files |
+| 4 | Upload a file | Prompts for a local file and a Drive folder, uploads it |
+| 5 | Upload downloads folder | Mirrors `<ytmusic_download_dir>` (sub-folders included) into the Drive folder |
+| 6 | Log out | Revokes the token at Google and clears it from `config.yaml` |
+
+Items 3–5 start the login flow automatically when not authorized. Uploads use
+resumable transfers for files over 5 MB and continue past per-file errors,
+reporting the failures at the end; a Telegram notification is sent when
+configured. The default Drive folder is `google_drive.folder` (`Music`).
+
 ### CLI flags
 
 ```
@@ -319,11 +379,12 @@ src/color.py            ANSI color helpers (auto-disabled by NO_COLOR=1)
 src/track.py            Track named tuple (artist, name)
 src/buildin.py          Buildin.ai MCP client (OAuth login, tool calls)
 src/buildin_maps.py     Playlist-map sync with a Buildin database
+src/googledrive.py      Google Drive client (OAuth login, list, upload)
 src/paths.py            Project-wide path constants (anchored to the repo root)
 src/config.py           YAML config loader
 src/args.py             argparse definitions
 src/logger.py           File-only logging setup
-config/config.yaml      Yandex token + Telegram/Buildin credentials (gitignored)
+config/config.yaml      Yandex token + Telegram/Buildin/Google Drive credentials (gitignored)
 config/ex_config.yaml   Example config template
 config/browser.json     Legacy YouTube auth (optional, gitignored)
 config/buildin_music.json   Cached Buildin page/database IDs (gitignored)
@@ -367,11 +428,15 @@ All paths are anchored to the repository root, so the CLI can be launched from a
 - **`The Buildin database 'Playlists' is empty`** — run `6` (Export) once to seed it from the local YAML maps.
 - **`Buildin database is missing the 'External ID' property`** — a property was renamed in Buildin. Rename it back (the importer matches by the exact names `Platform`, `External ID`, `Artists`).
 - **Import keeps a YAML file** — when Buildin has zero records for a platform, the corresponding local file is left untouched instead of being wiped.
+- **Google Drive login does not complete** — the flow needs a browser and a temporary `127.0.0.1` callback port (5-minute limit). If `google_drive.client_id`/`client_secret` are missing the app says so before opening anything; set them (or the `GOOGLE_DRIVE_CLIENT_ID`/`GOOGLE_DRIVE_CLIENT_SECRET` env vars) and retry.
+- **`Google authorization expired and cannot be refreshed`** — run Google Drive → 6 (Log out), then 1 (Log in). This also happens when the OAuth consent screen is in *Testing* mode and Google expires the refresh token after 7 days: publish the app or re-login periodically.
+- **Google Drive uploads fail with `insufficientPermissions` / 403** — the stored token was granted a narrower scope (e.g. the read-only example). Log out, then log in again so the token includes `https://www.googleapis.com/auth/drive`.
+- **`File not found: <id>` when uploading** — the target folder was deleted or belongs to another account; the folder is created on demand only when its name is not found, so re-check `google_drive.folder`.
 - **MP3 conversion fails** — install `ffmpeg`.
 
 ## Security notes
 
-- `config/config.yaml` holds the live Yandex token, Telegram credentials and Buildin OAuth tokens; it is gitignored and written with mode `0600` — never commit or paste it.
+- `config/config.yaml` holds the live Yandex token, Telegram credentials, Buildin OAuth tokens and the Google Drive OAuth client secret + token; it is gitignored and written with mode `0600` — never commit or paste it.
 - YouTube auth cookies now live in `config/config.yaml` (`ytmusic.auth`), which is gitignored and mode `0600`. The legacy `config/browser.json` (if present) is still honoured as a fallback and stays gitignored. Do not paste their contents anywhere. Re-export procedure: README → *Re-exporting YouTube auth* — use DevTools **Copy as fetch (Node.js)**, not plain *Copy as fetch* (which drops the `Cookie` header).
 - `config/buildin_music.json` only contains Buildin page/database IDs (no secrets) but is gitignored because it is local state.
 - `downloads/`, `logs/` and `__pycache__/` are generated and gitignored.

@@ -36,7 +36,7 @@ uv run main.py [flags]         # or: make run
 
 **Flow:**
 
-1. **Mode selection** (curses): YouTube Music / Yandex Music / Buildin AI / Telegram. `q`/`Esc` exits.
+1. **Mode selection** (curses): YouTube Music / Yandex Music / Buildin AI / Telegram / Google Drive. `q`/`Esc` exits.
 2. Inside a mode (curses sub-menu): navigate, select a command. `q`/`Esc` returns to mode selection.
 3. After a command completes, `_pause()` prints `Press Enter to continue...` and waits — results stay on screen.
 4. `Ctrl+C` quits gracefully; unexpected exceptions print a red `Error: ...` and return to the menu.
@@ -108,6 +108,27 @@ Buildin map model (src/buildin_maps.py):
 - Buildin has no record-deletion tool: locally removed playlists are reported
   as orphaned by export and must be deleted in the Buildin UI.
 
+## Google Drive mode
+
+Handler: `_dispatch_google_drive(idx)` (src/cli.py). Menu items in
+`CLI.GOOGLE_DRIVE_MENU`. The client is `GoogleDriveClient` (src/googledrive.py);
+startup performs no Drive network calls and imports no Google libraries.
+
+| # | Action | Implementation | Side effects / notes |
+|---|--------|----------------|----------------------|
+| 1 | Log in | `google_drive_login` (src/cli.py) → `GoogleDriveClient.login` (src/googledrive.py) | Desktop-app OAuth: opens the browser, waits for a `127.0.0.1` callback; writes `config.yaml` → `google_drive_token` (managed block, mode 0600) with the account email |
+| 2 | Status | `google_drive_status` → `status()` / `about()` | Local auth state (no network) plus account email and Drive storage usage when authorized |
+| 3 | List files | `google_drive_list` → `list_files()` | Prompts for a folder name (blank = `google_drive.folder`); prints name, size, MIME type, id and modified time. The folder must exist (listing never creates it) |
+| 4 | Upload a file | `google_drive_upload_file` → `resolve_folder()` + `upload_file()` | Prompts for a local file and Drive folder; creates missing folders; resumable above 5 MB; prints the `webViewLink` |
+| 5 | Upload downloads folder | `google_drive_upload_directory` → `upload_directory()` | Mirrors `<ytmusic_download_dir>` (sub-folders included) into the Drive folder after `y/N`; skips `.tmp`/`.part`; reports per-file failures; Telegram notification when configured |
+| 6 | Log out | `google_drive_logout` → `logout()` | Revokes the token at `oauth2.googleapis.com/revoke` and clears the managed block |
+
+Items 3–5 call `google_drive_ensure_login` and start the browser login when the
+token is missing. Expired access tokens refresh automatically (written back to
+the managed block); a dead refresh token raises a "log in again" error. The
+default scope is the full `https://www.googleapis.com/auth/drive`; configure
+`google_drive.scopes` before logging in to narrow it.
+
 ## Direct file outputs
 
 All paths are relative to the repository root (see `src/paths.py`).
@@ -124,6 +145,8 @@ All paths are relative to the repository root (see `src/paths.py`).
 | Buildin 1 | `config/config.yaml` (`buildin.auth` block) |
 | Buildin 6 | Buildin page/database; `config/buildin_music.json` (ID cache) |
 | Buildin 7 | `data/playlists_map.yaml`, `data/yamusic.yaml` (+ `.bak` copies) |
+| Google Drive 1 | `config/config.yaml` (`google_drive_token` block) |
+| Google Drive 5 | Files/folders in the configured Google Drive folder (remote) |
 | every run | `logs/music_api_<timestamp>.log` |
 
 ## Makefile targets

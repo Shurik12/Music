@@ -1,13 +1,14 @@
 import json
 import os
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from . import color, paths
 from .yamusic import YaMusicHandle
 from .ytmusic import YTMusicClient
 from .buildin import BuildinClient, BuildinError
 from .buildin_maps import MapSyncError, export_maps, import_maps, write_imported_maps
+from .googledrive import GoogleDriveClient, GoogleDriveError
 from .telegram import TelegramClient, TelegramError
 from .telegram_user import TelegramUserClient
 from .telegram_commands import create_handler
@@ -53,18 +54,28 @@ class CLI:
         "User: Saved Messages",
         "User: log out",
     ]
+    GOOGLE_DRIVE_MENU = [
+        "Log in",
+        "Status",
+        "List files",
+        "Upload a file",
+        "Upload downloads folder",
+        "Log out",
+    ]
     def __init__(self, yamusic: YaMusicHandle, ytmusic: YTMusicClient,
                  buildin: BuildinClient, args,
                  telegram: Optional[TelegramClient] = None,
-                 telegram_user: Optional[TelegramUserClient] = None) -> None:
+                 telegram_user: Optional[TelegramUserClient] = None,
+                 google_drive: Optional[GoogleDriveClient] = None) -> None:
         self.yamusic = yamusic
         self.ytmusic = ytmusic
         self.buildin = buildin
         self.args = args
         self.telegram = telegram
         self.telegram_user = telegram_user
+        self.google_drive = google_drive
         self.running = True
-        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin' or 'telegram'
+        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram' or 'gdrive'
 
     @staticmethod
     def _select(title: str, items: list[str],
@@ -619,6 +630,197 @@ class CLI:
         tu.logout()
         print(color.green("User session logged out and session file removed."))
 
+    # ------------------------------------------------------------------ Google Drive
+    @staticmethod
+    def _fmt_size(size: Any) -> str:
+        """Format a byte count from the Drive API for display."""
+        try:
+            value = float(size)
+        except (TypeError, ValueError):
+            return "—"
+        for unit in ("B", "KB", "MB", "GB", "TB"):
+            if value < 1024 or unit == "TB":
+                return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+            value /= 1024
+        return f"{value:.1f} TB"
+
+    def _need_google_drive(self) -> Optional[GoogleDriveClient]:
+        """Return the Google Drive client, or None with a message if missing."""
+        if self.google_drive is None:
+            print(color.red("Google Drive is not available (not initialized)."))
+            return None
+        return self.google_drive
+
+    def google_drive_ensure_login(self) -> bool:
+        """Log in on demand before running a command that needs Drive auth."""
+        gd = self._need_google_drive()
+        if gd is None:
+            return False
+        if not gd.configured:
+            print(color.red(
+                "Google Drive is not configured — add `google_drive.client_id` and "
+                "`google_drive.client_secret` to config/config.yaml"
+            ))
+            return False
+        if gd.is_authorized():
+            return True
+        print(color.yellow("Google Drive authorization is required for this command."))
+        return self.google_drive_login()
+
+    def google_drive_login(self) -> bool:
+        gd = self._need_google_drive()
+        if gd is None:
+            return False
+        try:
+            data = gd.login()
+        except GoogleDriveError as e:
+            print(color.red(f"Google Drive login failed: {e}"))
+            return False
+        except Exception as e:
+            print(color.red(f"Google Drive login failed: {type(e).__name__}: {e}"))
+            return False
+
+        account = data.get("account") or "your Google account"
+        print(color.green(f"Logged in to Google Drive as {account}."))
+        if not data.get("refresh_token"):
+            print(color.yellow(
+                "Google did not issue a refresh token; you may need to log in again "
+                "when the access token expires."
+            ))
+        return True
+
+    def google_drive_status(self) -> None:
+        gd = self._need_google_drive()
+        if gd is None:
+            return
+        info = gd.status()
+        print(color.cyan_bold("Google Drive"))
+        print(f"  OAuth client configured: {color.green('yes') if info['configured'] else color.red('no')}")
+        print(f"  Authorized: {color.green('yes') if info['authorized'] else color.yellow('no')}")
+        if info.get("account"):
+            print(f"  Account: {info['account']}")
+        if info.get("expiry"):
+            print(f"  Access token expires: {info['expiry']}")
+        print(f"  Default folder: {info['folder']}")
+        print(f"  Config file: {info['config_file']}")
+        if not info["authorized"]:
+            return
+        try:
+            about = gd.about()
+        except Exception as e:
+            print(color.yellow(f"  (could not query Drive: {e})"))
+            return
+        user = about.get("user") or {}
+        quota = about.get("storageQuota") or {}
+        used, limit = quota.get("usage"), quota.get("limit")
+        if user:
+            print(f"  Drive user: {user.get('emailAddress') or user.get('displayName') or '?'}")
+        if used is not None and limit:
+            pct = (float(used) / float(limit)) * 100 if float(limit) else 0.0
+            print(f"  Storage: {self._fmt_size(used)} of {self._fmt_size(limit)} ({pct:.0f}%)")
+
+    def google_drive_list(self) -> None:
+        gd = self._need_google_drive()
+        if gd is None or not self.google_drive_ensure_login():
+            return
+        folder = input(
+            color.bold(f"Drive folder name [{gd.folder or 'root'}]: ")
+        ).strip()
+        if not folder:
+            folder = gd.folder
+        try:
+            result = gd.list_files(folder_name=folder, page_size=50)
+        except GoogleDriveError as e:
+            print(color.red(f"Listing failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(f"Listing failed: {type(e).__name__}: {e}"))
+            return
+
+        files = result.get("files") or []
+        if not files:
+            print(color.yellow(f"No files in '{folder or 'My Drive root'}'."))
+            return
+        print(color.cyan(f"  Files in '{folder or 'My Drive root'}' — {len(files)} shown:"))
+        for item in files:
+            kind = "folder" if item.get("mimeType") == "application/vnd.google-apps.folder" else item.get("mimeType", "")
+            size = "" if kind == "folder" else self._fmt_size(item.get("size"))
+            print(f"  {color.bold(item.get('name', '?'))}  {size}  {kind}")
+            print(f"    id: {item.get('id')}  modified: {item.get('modifiedTime', '')}")
+        if result.get("nextPageToken"):
+            print(color.yellow("  (more files available — narrow the folder or raise the page size)"))
+
+    def google_drive_upload_file(self) -> None:
+        gd = self._need_google_drive()
+        if gd is None or not self.google_drive_ensure_login():
+            return
+        default = str(self.ytmusic.download_dir)
+        raw = input(color.bold(f"Local file to upload [{default}]: ")).strip()
+        if not raw:
+            print(color.yellow("No file given."))
+            return
+        folder = input(color.bold(f"Drive folder [{gd.folder or 'root'}]: ")).strip()
+        try:
+            folder_id = gd.resolve_folder(folder or gd.folder)
+            result = gd.upload_file(paths.resolve(raw), folder_id)
+        except GoogleDriveError as e:
+            print(color.red(f"Upload failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(f"Upload failed: {type(e).__name__}: {e}"))
+            return
+        print(color.green(f"Uploaded as '{result.get('name')}' ({self._fmt_size(result.get('size'))})"))
+        if result.get("webViewLink"):
+            print(f"  {result['webViewLink']}")
+        self._notify_telegram(f"☁️ Google Drive: uploaded {result.get('name')}")
+
+    def google_drive_upload_directory(self) -> None:
+        gd = self._need_google_drive()
+        if gd is None or not self.google_drive_ensure_login():
+            return
+        default = str(self.ytmusic.download_dir)
+        raw = input(color.bold(f"Local folder to upload [{default}]: ")).strip()
+        local = paths.resolve(raw or default)
+        if not local.is_dir():
+            print(color.red(f"Not a directory: {local}"))
+            return
+        folder = input(color.bold(f"Drive folder [{gd.folder}]: ")).strip()
+        folder = folder or gd.folder
+        if input(f"Upload everything under {local} to Drive '{folder}'? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        try:
+            result = gd.upload_directory(local, folder_name=folder)
+        except GoogleDriveError as e:
+            print(color.red(f"Upload failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(f"Upload failed: {type(e).__name__}: {e}"))
+            return
+
+        uploaded, errors = result["uploaded"], result["errors"]
+        print(color.green(f"\nUploaded {len(uploaded)} file(s) to Drive '{folder}'."))
+        for item in uploaded:
+            print(f"  {item.get('name')}")
+        if errors:
+            print(color.red(f"{len(errors)} file(s) failed:"))
+            for path, message in errors:
+                print(f"  {path}: {message}")
+        self._notify_telegram(
+            f"☁️ Google Drive: uploaded {len(uploaded)} file(s) from "
+            f"{local.name} ({len(errors)} errors)"
+        )
+
+    def google_drive_logout(self) -> None:
+        gd = self._need_google_drive()
+        if gd is None:
+            return
+        if input("Log out of Google Drive and revoke the token? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        gd.logout()
+        print(color.green("Google Drive token revoked and cleared from config."))
+
     def run(self) -> None:
         """Main CLI loop"""
         print(color.cyan_bold("  Music Library CLI"))
@@ -628,13 +830,15 @@ class CLI:
                 # Mode selection
                 if self.mode is None:
                     idx = self._select("Select API Mode",
-                                       ["YouTube Music", "Yandex Music", "Buildin AI", "Telegram"],
+                                       ["YouTube Music", "Yandex Music", "Buildin AI",
+                                        "Telegram", "Google Drive"],
                                        back_label="Exit")
                     if idx == -1:
                         print("\n" + color.cyan("Goodbye!"))
                         self.running = False
                         break
-                    self.mode = ['ytmusic', 'yamusic', 'buildin', 'telegram'][idx]
+                    self.mode = ['ytmusic', 'yamusic', 'buildin', 'telegram',
+                                 'gdrive'][idx]
 
                 # YouTube Music mode
                 elif self.mode == 'ytmusic':
@@ -667,6 +871,15 @@ class CLI:
                         self.mode = None
                         continue
                     self._dispatch_telegram(idx)
+
+                # Google Drive mode
+                elif self.mode == 'gdrive':
+                    idx = self._select("Google Drive", self.GOOGLE_DRIVE_MENU,
+                                       back_label="Back")
+                    if idx == -1:
+                        self.mode = None
+                        continue
+                    self._dispatch_google_drive(idx)
 
             except KeyboardInterrupt:
                 print("\n\n" + color.cyan("Goodbye!"))
@@ -737,6 +950,19 @@ class CLI:
             self.telegram_user_login,
             self.telegram_saved,
             self.telegram_user_logout,
+        ]
+        cmds[idx]()
+        self._pause()
+
+    def _dispatch_google_drive(self, idx: int) -> None:
+        assert 0 <= idx < len(self.GOOGLE_DRIVE_MENU), f"Invalid Google Drive menu index: {idx}"
+        cmds = [
+            self.google_drive_login,
+            self.google_drive_status,
+            self.google_drive_list,
+            self.google_drive_upload_file,
+            self.google_drive_upload_directory,
+            self.google_drive_logout,
         ]
         cmds[idx]()
         self._pause()

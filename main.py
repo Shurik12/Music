@@ -14,6 +14,7 @@ from src import (
     BuildinClient,
     TelegramClient,
     TelegramUserClient,
+    GoogleDriveClient,
     CLI
 )
 from src.buildin import DEFAULT_MCP_URL
@@ -131,8 +132,26 @@ def main() -> None:
             "configured" if telegram_user.configured else "not configured (no telegram.api_id/api_hash)",
         )
 
+        # Google Drive backup target (OAuth). Lazy: no network access until a
+        # Google Drive menu action needs it; the token block is written to
+        # config.yaml (`google_drive_token`) by the client itself.
+        google_drive_config = config.get("google_drive") or {}
+        if not isinstance(google_drive_config, dict):
+            raise ValueError("config 'google_drive' section must be a mapping")
+        google_drive = GoogleDriveClient(
+            google_drive_config,
+            config_path=paths.resolve_config(args.config),
+        )
+        logger.info(
+            "Google Drive: %s",
+            "authorized" if google_drive.is_authorized() else
+            ("configured, login required" if google_drive.configured
+             else "not configured"),
+        )
+
         # Start CLI interface
-        cli = CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user)
+        cli = CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user,
+                  google_drive=google_drive)
         cli.run()
         
         logger.info("Transfer completed successfully")
