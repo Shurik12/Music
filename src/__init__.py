@@ -6,6 +6,7 @@ from src.yamusic import YaMusicHandle
 from src.ytmusic import YTMusicClient
 from src.buildin import BuildinClient, BuildinError
 from src.buildin_maps import MapSyncError
+from src.googledrive import GoogleDriveClient, GoogleDriveError
 from src.telegram import TelegramClient, TelegramError
 from src.telegram_user import TelegramUserClient
 from src.telegram_commands import create_handler
@@ -22,6 +23,8 @@ __all__ = [
     'BuildinClient',
     'BuildinError',
     'MapSyncError',
+    'GoogleDriveClient',
+    'GoogleDriveError',
     'TelegramClient',
     'TelegramError',
     'TelegramUserClient',

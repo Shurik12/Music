@@ -72,3 +72,16 @@ ytmusic_download_dir: downloads
 # (gitignored). It is what gives access to Saved Messages and your dialogs —
 # a bot account cannot see them.
 
+# Optional: Google Drive backup. Create an OAuth client ID of type "Desktop app"
+# in Google Cloud Console (enable the Drive API), then put its id/secret here.
+# The app opens a browser for consent, and writes the OAuth token into a managed
+# `google_drive_token` block further down this file (mode 0600, gitignored) —
+# do not edit inside its markers. GOOGLE_DRIVE_CLIENT_ID and
+# GOOGLE_DRIVE_CLIENT_SECRET override the values below for one-off runs.
+#   google_drive:
+#     client_id: "....apps.googleusercontent.com"
+#     client_secret: "..."
+#     folder: Music          # default Drive folder for uploads (created on demand)
+#     # scopes: [https://www.googleapis.com/auth/drive]   # default; narrow if needed
+#     # credentials_file: config/google_drive_credentials.json  # instead of id/secret
+
