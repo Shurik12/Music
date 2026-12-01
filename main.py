@@ -103,7 +103,21 @@ def main() -> None:
             "YouTube Music proxy: %s",
             yt_proxy or "none (direct connection)",
         )
-        ytmusic = YTMusicClient(str(ytmusic_download_dir), auth=yt_auth, proxy=yt_proxy)
+        download_lyrics = config.get("ytmusic_download_lyrics", True)
+        if not isinstance(download_lyrics, bool):
+            raise ValueError("config 'ytmusic_download_lyrics' must be true or false")
+        if getattr(args, "no_lyrics", False):
+            download_lyrics = False
+        logger.info(
+            "YouTube Music lyrics: %s",
+            "enabled (.lrc sidecar)" if download_lyrics else "disabled",
+        )
+        ytmusic = YTMusicClient(
+            str(ytmusic_download_dir),
+            auth=yt_auth,
+            proxy=yt_proxy,
+            download_lyrics=download_lyrics,
+        )
         
         logger.info("Successfully initialized music clients")
         

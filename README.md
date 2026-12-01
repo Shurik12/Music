@@ -8,6 +8,7 @@ It can:
 - Keep YouTube Music playlists organized by artist using a YAML map (`data/playlists_map.yaml`).
 - Keep Yandex Music playlists organized by artist using a YAML map (`data/yamusic.yaml`).
 - Download YouTube Music playlists as MP3 via [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+- Save **synced lyrics** (an `.lrc` sidecar) next to YouTube Music downloads, so Android players show a clickable, following transcript.
 - Download Yandex Music playlists / liked tracks as MP3 via the `yandex-music` API.
 - Track already-downloaded tracks per playlist with `track_map_*.yaml` files (resumable downloads).
 - Optional **Buildin.ai** integration over MCP (OAuth login, generic tool browser) as a foundation for music ↔ Buildin workflows.
@@ -57,6 +58,7 @@ Buildin credentials):
 ```yaml
 yamusic_token: "your_yandex_token"
 ytmusic_download_dir: downloads   # optional; where YouTube Music MP3s are saved
+ytmusic_download_lyrics: true     # optional; save synced .lrc next to each MP3
 telegram:                         # optional
   token: "123456789:AAH..."
   api_id: 1234567
@@ -293,6 +295,18 @@ The tool is an interactive menu. Pick an API mode (YouTube Music, Yandex Music, 
 | 6 | Distribute tracks by playlists | Adds "out-of-playlist" tracks to playlists using `data/playlists_map.yaml` artist matching |
 | 7 | Download all user playlists | Downloads every playlist as MP3 into `<ytmusic_download_dir>/<Playlist>/` via yt-dlp |
 | 8 | Download track | Downloads a single hardcoded demo video ID |
+| 9 | Download lyrics for existing tracks | Backfills `.lrc` sidecars for already-downloaded tracks found in `track_map_*.yaml` |
+
+**Synced lyrics.** Each YouTube Music download also writes an `.lrc` file next
+to the MP3 with the same base name (`Artist - Title.mp3` → `Artist - Title.lrc`).
+YouTube Music provides line-level timestamps for many tracks; when it does not,
+the file contains the plain text without timestamps. Players that read sidecar
+lyrics (Musicolet, Poweramp, AIMP, Symfonium, Oto, …) turn the timestamps into
+a clickable transcript — tap a line to seek. Disable the extra API calls with
+`ytmusic_download_lyrics: false` or `--no-lyrics`; command 9 uses the per-playlist
+track maps to fill lyrics in for an existing library. The lyrics request is
+logged-out on purpose: YouTube rejects the timed-lyrics request when it carries
+browser-auth headers, so account cookies are only used as a plain-text fallback.
 
 ### Yandex Music mode
 
@@ -371,6 +385,7 @@ default Drive folder is `google_drive.folder` (`Music`).
 --output NAME      Output JSON for transfer results (default: tracks.json, relative paths go to logs/)
 --no-proxy         Connect directly, ignoring the system proxy and ytmusic/google_drive `proxy`
 --proxy-port N     Use socks5://127.0.0.1:N (e.g. 9150 for Tor); overrides config
+--no-lyrics        Do not save synced lyrics (.lrc) for YouTube Music downloads
 --log-level LEVEL  DEBUG|INFO|WARNING|ERROR|CRITICAL (default: INFO)
 --log-file NAME    Parsed but currently unused
 ```
@@ -409,6 +424,7 @@ logs/                   Run logs, transfer result JSON and tracks.txt
 - `data/playlists_map.yaml` — YouTube Music side. Each key is a playlist title (colons replaced by ` -`), value: `{id: <playlistId>, artists: [...]}`. Used by *Distribute tracks* to decide which playlist a track belongs to.
 - `data/yamusic.yaml` — Yandex Music side. Each key is a playlist title, value: `{kind: <playlist kind>, artists: [...]}`. Used by *Sync playlists from yaml*; playlists missing `kind` are created automatically.
 - `<ytmusic_download_dir>/<Playlist>/track_map_<Playlist>.yaml` — per-playlist download bookkeeping: `video_id -> {title, artist, file_path, downloaded_at}`. Used to skip already-downloaded tracks; delete an entry to force re-download.
+- `<ytmusic_download_dir>/<Playlist>/<artist> - <title>.lrc` — synced lyrics sidecar written next to each downloaded MP3 (timestamps when YouTube Music has them, plain text otherwise). Command 9 backfills these for existing downloads.
 - Buildin *Music Library → Playlists* database — same data as the two YAML maps, one record per playlist (`Title`, `Platform`, `External ID`, `Artists`). Importing writes the YAML files and keeps `<file>.bak` copies.
 - `config/buildin_music.json` — ID cache for the Buildin page/database. Delete it to make the next command rediscover/recreate them.
 

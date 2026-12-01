@@ -30,6 +30,11 @@ def parse_args() -> argparse.Namespace:
         help="SOCKS5 proxy port on 127.0.0.1 (e.g. 9150 for Tor); overrides config"
     )
     parser.add_argument(
+        "--no-lyrics",
+        action="store_true",
+        help="Do not download synced lyrics (.lrc) for YouTube Music tracks"
+    )
+    parser.add_argument(
         "--log-level", 
         type=str, 
         default="INFO",

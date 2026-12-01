@@ -6,6 +6,12 @@ yamusic_token: "your_yandex_token"
 # Yandex Music downloads ignore this and always use ./downloads.
 ytmusic_download_dir: downloads
 
+# Save synced lyrics (.lrc sidecar) next to each YouTube Music MP3. Most
+# Android players (Musicolet, Poweramp, AIMP, Symfonium, …) pick the file up by
+# base name and make the transcript clickable. Enabled by default; set to false
+# (or run with --no-lyrics) to skip the extra API calls.
+ytmusic_download_lyrics: true
+
 # Proxy for YouTube Music API calls and yt-dlp downloads. When this key is
 # absent the app uses the system proxy if one is configured — the standard
 # HTTPS_PROXY/HTTP_PROXY/ALL_PROXY environment variables, falling back to the

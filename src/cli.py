@@ -25,6 +25,7 @@ class CLI:
         "Distribute tracks",
         "Download all playlists",
         "Download track (demo)",
+        "Download lyrics for existing tracks",
     ]
     YA_MENU = [
         "Transfer to YouTube Music",
@@ -907,7 +908,10 @@ class CLI:
             self.ytmusic.distribute_tracks,
             lambda: self._download(self.ytmusic.download_all_playlists,
                                    "⬇️ YouTube Music: downloaded all playlists"),
-            lambda: self._download(self.ytmusic.download_track, "9zhK-QaEYZY"),
+            lambda: self._download(self.ytmusic.download_track,
+                                   "⬇️ YouTube Music: downloaded track", "9zhK-QaEYZY"),
+            lambda: self._download(self.ytmusic.download_missing_lyrics,
+                                   "🎤 YouTube Music: lyrics fetched"),
         ]
         cmds[idx]()
         self._pause()

@@ -18,6 +18,7 @@ uv run main.py [flags]         # or: make run
 | `--output NAME` | `tracks.json` | wired | Transfer result JSON; relative paths are placed under `logs/` (main.py:30) |
 | `--no-proxy` | off | wired | Forces a direct connection, ignoring the system proxy and `ytmusic.proxy` |
 | `--proxy-port N` | — | wired | Routes YouTube calls through `socks5://127.0.0.1:N` (e.g. `9150` for Tor); wins over config and the system proxy |
+| `--no-lyrics` | off | wired | Skips synced-lyrics (`.lrc`) fetching for YouTube Music downloads; overrides `ytmusic_download_lyrics` |
 | `--log-level LEVEL` | `INFO` | wired | `DEBUG`–`CRITICAL` |
 | `--log-file NAME` | — | **parsed, unused** | Not passed to `setup_logging` |
 
@@ -59,8 +60,9 @@ Handler: `_dispatch_yt(idx)` (src/cli.py). Menu items in `CLI.YT_MENU`.
 | 4 | Print tracks to file | `_dispatch_yt[3]` → `print_tracks` (src/ytmusic.py:374) | Writes `logs/tracks.txt` (artist/title/videoId, TSV) |
 | 5 | Update playlist map | `_dispatch_yt[4]` → `update_playlists_map` (src/ytmusic.py:407) | Writes `data/playlists_map_updated.yaml`; excludes `LM`/`SE` |
 | 6 | Distribute tracks | `_dispatch_yt[5]` → `distribute_tracks` (src/ytmusic.py:391) | **Mutates YouTube playlists** based on `data/playlists_map.yaml` artist match |
-| 7 | Download all playlists | `_dispatch_yt[6]` → `download_all_playlists` (src/ytmusic.py:580) | yt-dlp (system proxy by default, or `ytmusic.proxy` / `--no-proxy`); writes `<ytmusic_download_dir>/<Playlist>/` and `track_map_*.yaml`; skips `LM`/`SE`; resumable; failed downloads return `None` and log the reason to `logs/download_log_*.log` |
-| 8 | Download track | `_dispatch_yt[7]` → `download_track` (src/ytmusic.py:470) | **Hardcoded demo video id `9zhK-QaEYZY`**; saves to `<ytmusic_download_dir>/` |
+| 7 | Download all playlists | `_dispatch_yt[6]` → `download_all_playlists` (src/ytmusic.py:865) | yt-dlp (system proxy by default, or `ytmusic.proxy` / `--no-proxy`); writes `<ytmusic_download_dir>/<Playlist>/` and `track_map_*.yaml`; skips `LM`/`SE`; resumable; failed downloads return `None` and log the reason to `logs/download_log_*.log` |
+| 8 | Download track | `_dispatch_yt[7]` → `download_track` (src/ytmusic.py:731) | **Hardcoded demo video id `9zhK-QaEYZY`**; saves to `<ytmusic_download_dir>/`; also writes the `.lrc` sidecar |
+| 9 | Download lyrics for existing tracks | `_dispatch_yt[8]` → `download_missing_lyrics` (src/ytmusic.py:654) | Walks `track_map_*.yaml` under `<ytmusic_download_dir>`, fetches timed lyrics for MP3s without a `.lrc`; prints fetched/skipped/no-lyrics/missing counts |
 
 ## Yandex Music mode
 
@@ -140,8 +142,9 @@ All paths are relative to the repository root (see `src/paths.py`).
 |---------|--------|
 | YT 4 | `logs/tracks.txt` |
 | YT 5 | `data/playlists_map_updated.yaml` |
-| YT 7 | `<ytmusic_download_dir>/<Playlist>/*.mp3`, `<ytmusic_download_dir>/<Playlist>/track_map_<Playlist>.yaml`, `logs/download_log_*.log`, `logs/music_api_*.log` |
-| YT 8 | `<ytmusic_download_dir>/<artist> - <title>.mp3` |
+| YT 7 | `<ytmusic_download_dir>/<Playlist>/*.mp3`, `<ytmusic_download_dir>/<Playlist>/*.lrc`, `<ytmusic_download_dir>/<Playlist>/track_map_<Playlist>.yaml`, `logs/download_log_*.log`, `logs/music_api_*.log` |
+| YT 8 | `<ytmusic_download_dir>/<artist> - <title>.mp3` (+ `.lrc`) |
+| YT 9 | `.lrc` sidecars next to existing files under `<ytmusic_download_dir>` |
 | Ya 1 | `logs/tracks.json` (or `--output`) |
 | Ya 2/3 | `downloads/<Playlist>/*.mp3` |
 | Ya 4 | `data/temp_playlist_map.yaml` |

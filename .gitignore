@@ -16,3 +16,4 @@ browser.json
 __pycache__/
 logs/
 downloads/
+.codegraph/

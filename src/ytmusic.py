@@ -17,6 +17,7 @@ from tqdm import tqdm
 from ytmusicapi import YTMusic
 
 from . import paths
+from .lyrics import format_lrc, lrc_path_for
 from .track import Track
 
 # Special YouTube playlist IDs handled in code; both are skipped in
@@ -65,9 +66,17 @@ class YTMusicClient:
         download_dir: str = str(paths.DOWNLOAD_DIR),
         auth: Optional[Dict[str, str]] = None,
         proxy: Optional[str] = None,
+        download_lyrics: bool = True,
     ):
         self._setup_download_logger()
         self.download_dir = download_dir
+        # Save a `.lrc` sidecar next to each downloaded MP3 when timed lyrics
+        # are available (see `save_lyrics_for_file`). Android players pick the
+        # file up by base name and make the transcript seekable by tap.
+        self.download_lyrics = download_lyrics
+        # Lazily created unauthenticated client used for timed lyrics; see
+        # `_lyrics_client`. None until the first lyrics request.
+        self._unauth_lyrics: Optional[YTMusic] = None
         # Proxy for YouTube traffic (e.g. "socks5://127.0.0.1:9150"), resolved
         # by main._resolve_proxy (explicit config, CLI flag or the system
         # proxy). `None` means a direct connection — the case for transparent
@@ -560,6 +569,173 @@ class YTMusicClient:
         else:
             return data
 
+    # ===== Lyrics Methods =====
+
+    def _lyrics_client(self) -> YTMusic:
+        """Unauthenticated client for timed lyrics (created on first use).
+
+        YouTube rejects the mobile request that returns timestamps when it
+        carries browser-auth headers (HTTP 400 "invalid argument"), so timed
+        lyrics are requested logged-out. The authenticated client is only a
+        fallback for plain lyrics on account-restricted tracks.
+        """
+        if self._unauth_lyrics is None:
+            session = requests.Session()
+            session.trust_env = False
+            if self.proxy:
+                session.proxies = {"http": self.proxy, "https": self.proxy}
+            self._unauth_lyrics = YTMusic(requests_session=session)
+        return self._unauth_lyrics
+
+    def fetch_lyrics(
+        self,
+        video_id: str,
+        *,
+        title: Optional[str] = None,
+        artist: Optional[str] = None,
+        album: Optional[str] = None,
+    ) -> Optional[str]:
+        """Return LRC text for a track, or ``None`` when it has no lyrics."""
+        try:
+            watch = self.ytmusic.get_watch_playlist(videoId=video_id, limit=1)
+        except Exception as e:
+            file_logger.warning(f"Lyrics: watch playlist failed for {video_id}: {e}")
+            return None
+
+        browse_id = watch.get("lyrics")
+        if not browse_id:
+            file_logger.info(f"Lyrics: no lyrics available for {video_id}")
+            return None
+
+        lyrics = None
+        try:
+            lyrics = self._lyrics_client().get_lyrics(browse_id, timestamps=True)
+        except Exception as e:
+            file_logger.warning(
+                f"Lyrics: timed request failed for {video_id} ({e}); trying plain"
+            )
+
+        if lyrics is None:
+            try:
+                lyrics = self.ytmusic.get_lyrics(browse_id, timestamps=False)
+            except Exception as e:
+                file_logger.warning(f"Lyrics: plain request failed for {video_id}: {e}")
+                return None
+
+        text = format_lrc(lyrics, title=title, artist=artist, album=album)
+        return text if text.strip() else None
+
+    def save_lyrics_for_file(
+        self,
+        audio_path: str,
+        video_id: str,
+        *,
+        title: Optional[str] = None,
+        artist: Optional[str] = None,
+        album: Optional[str] = None,
+    ) -> Optional[str]:
+        """Write the ``.lrc`` sidecar for a downloaded file; return its path."""
+        if not self.download_lyrics:
+            return None
+        lrc_path = lrc_path_for(audio_path)
+        if lrc_path.exists() and lrc_path.stat().st_size > 0:
+            return str(lrc_path)
+
+        try:
+            text = self.fetch_lyrics(video_id, title=title, artist=artist, album=album)
+        except Exception as e:  # never let lyrics break a finished download
+            file_logger.warning(f"Lyrics: unexpected error for {video_id}: {e}")
+            return None
+        if not text:
+            return None
+
+        try:
+            lrc_path.write_text(text, encoding="utf-8")
+        except OSError as e:
+            file_logger.warning(f"Lyrics: cannot write {lrc_path}: {e}")
+            return None
+
+        file_logger.info(f"Lyrics saved: {lrc_path}")
+        return str(lrc_path)
+
+    def download_missing_lyrics(
+        self, base_output_path: Optional[str] = None
+    ) -> Dict[str, int]:
+        """Fetch ``.lrc`` files for tracks already downloaded by this client.
+
+        Walks every ``track_map_*.yaml`` under the download directory and
+        writes a sidecar for entries whose audio file exists but has no
+        lyrics yet. Useful after enabling lyrics on an existing library.
+        """
+        base = Path(base_output_path or self.download_dir)
+        map_files = sorted(base.rglob("track_map_*.yaml"))
+        stats = {
+            "playlists": len(map_files),
+            "tracks": 0,
+            "fetched": 0,
+            "skipped": 0,
+            "missing": 0,
+            "failed": 0,
+        }
+
+        if not map_files:
+            print(f"No track maps found under {base}")
+            return stats
+
+        # An explicit backfill runs even when automatic lyrics are disabled.
+        previous, self.download_lyrics = self.download_lyrics, True
+        try:
+            for map_file in map_files:
+                try:
+                    with open(map_file, "r", encoding="utf-8") as f:
+                        track_map = yaml.safe_load(f) or {}
+                except Exception as e:
+                    file_logger.warning(f"Lyrics: cannot read {map_file}: {e}")
+                    continue
+
+                if not isinstance(track_map, dict):
+                    continue
+
+                for video_id, info in tqdm(
+                    track_map.items(),
+                    desc=f"Lyrics [{map_file.parent.name}]",
+                    unit="track",
+                    bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]",
+                ):
+                    file_path = info.get("file_path") if isinstance(info, dict) else None
+                    if file_path and not os.path.isabs(file_path):
+                        # Older maps may store paths relative to the repo root.
+                        file_path = str(paths.resolve(file_path))
+                    if not file_path or not os.path.exists(file_path):
+                        stats["missing"] += 1
+                        continue
+
+                    stats["tracks"] += 1
+                    if lrc_path_for(file_path).exists():
+                        stats["skipped"] += 1
+                        continue
+
+                    written = self.save_lyrics_for_file(
+                        file_path,
+                        video_id,
+                        title=info.get("title"),
+                        artist=info.get("artist"),
+                    )
+                    if written:
+                        stats["fetched"] += 1
+                    else:
+                        stats["failed"] += 1
+        finally:
+            self.download_lyrics = previous
+
+        print(
+            f"\nLyrics: {stats['fetched']} fetched, {stats['skipped']} already had "
+            f"lyrics, {stats['failed']} without lyrics, {stats['missing']} missing files "
+            f"({stats['playlists']} playlists, {stats['tracks']} tracks checked)."
+        )
+        file_logger.info(f"Lyrics backfill: {stats}")
+        return stats
+
     # ===== Download Methods =====
 
     def download_track(
@@ -683,6 +859,17 @@ class YTMusicClient:
             return None
 
         file_logger.info(f"Downloaded: {filename}")
+
+        # Save a timed-lyrics sidecar next to the MP3 (best effort — a missing
+        # lyrics entry must never turn a successful download into a failure).
+        meta = info or {}
+        self.save_lyrics_for_file(
+            filename,
+            video_id,
+            title=meta.get("track") or meta.get("title"),
+            artist=meta.get("artist") or meta.get("creator") or meta.get("channel"),
+            album=meta.get("album"),
+        )
         return filename
         
     def download_all_playlists(

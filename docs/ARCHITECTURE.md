@@ -99,9 +99,12 @@ Wraps `ytmusicapi.YTMusic` plus yt-dlp. **No import-time side effects.** The dow
 | `print_tracks(tracks)` | 374 | Writes `logs/tracks.txt` as `artist \t title \t videoId`. |
 | `distribute_tracks()` | 389 | See flow 3 below. |
 | `update_playlists_map(output_file)` | 407 | See flow 4 below; default output `data/playlists_map_updated.yaml`. |
-| `load_playlist_tracks_map(yaml_file)` | 450 | Loads a track map (helper, not wired to CLI). |
-| `download_track(video_id, ...)` | 467 | Single yt-dlp download. Embedded opts: format bestaudio→FFmpegExtractAudio, `concurrent_fragments: 6`, quiet + output suppression, `js_runtimes` (`node` ≥20 / `deno`) and `remote_components: ['ejs:github']` for YouTube's JS challenge, and a `YtdlpLogger` so failures are logged instead of silently swallowed. Returns the file path, or `None` when yt-dlp failed or the output file was not created (reason logged). |
-| `download_all_playlists(...)` | 580 | See flow 5 below. |
+| `load_playlist_tracks_map(yaml_file)` | 562 | Loads a track map (helper, not wired to CLI). |
+| `fetch_lyrics(video_id, ...)` | 587 | Resolves the lyrics browseId via `get_watch_playlist`, then requests timed lyrics from a logged-out mobile client (`Lyrics`/`TimedLyrics`). Falls back to plain lyrics through the authenticated client. Returns LRC text or `None`. |
+| `save_lyrics_for_file(audio_path, video_id, ...)` | 625 | Writes the `.lrc` sidecar next to a downloaded file (skips an existing non-empty one). Best effort: failures are logged, never fail the download. |
+| `download_missing_lyrics(base_output_path)` | 654 | Backfills `.lrc` files for an existing library: walks `track_map_*.yaml`, skips present sidecars/missing audio, fetches the rest. Exposed as YT menu 9. |
+| `download_track(video_id, ...)` | 731 | Single yt-dlp download. Embedded opts: format bestaudio→FFmpegExtractAudio, `concurrent_fragments: 6`, quiet + output suppression, `js_runtimes` (`node` ≥20 / `deno`) and `remote_components: ['ejs:github']` for YouTube's JS challenge, and a `YtdlpLogger` so failures are logged instead of silently swallowed. On success also writes the lyrics sidecar (`save_lyrics_for_file`). Returns the file path, or `None` when yt-dlp failed or the output file was not created (reason logged). |
+| `download_all_playlists(...)` | 865 | See flow 5 below. |
 
 ### src/cli.py — `CLI`
 
@@ -280,8 +283,9 @@ are independent: different session files, separate connections.
 ### Support modules
 
 - `src/paths.py` — project-wide path constants and helpers (`ensure_directories`, `resolve`, `resolve_config`, `browser_auth_file`). All paths anchor to the repo root; no module should use bare relative filenames.
+- `src/lyrics.py` — LRC formatting only: `format_timestamp`, `lrc_path_for` (audio path → `.lrc` sidecar), `format_lrc` (metadata header + `[mm:ss.xx]` lines for `TimedLyrics`, untagged text for plain lyrics). No network access; fetching lives in `src/ytmusic.py`.
 - `src/config.py:11` — `load_config(path)` → dict; resolves `config.yaml` in `config/` (bare name) or the given path; raises on missing file / YAML error. `update_section(path, key, value)` rewrites one top-level YAML section between `# >>> key …` / `# <<< key <<<` markers, preserving the rest of the file (used for `buildin.auth`).
-- `src/args.py:4` — argparse; `--no-proxy`, `--proxy-port`, `--log-file` are defined; the proxy flags are used by `main._resolve_proxy()` (src/args.py:21,26), `--log-file` is parsed but unused.
+- `src/args.py:4` — argparse; `--no-proxy`, `--proxy-port`, `--no-lyrics`, `--log-file` are defined; the proxy flags are used by `main._resolve_proxy()` (src/args.py:21,26), `--no-lyrics` overrides `ytmusic_download_lyrics`, `--log-file` is parsed but unused.
 - `src/proxy.py` — `system_proxy()`: reads `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (any case), then GNOME `org.gnome.system.proxy` settings; normalizes `socks://` and bare `host:port`. No network access.
 - `src/config_tools.py` — `python -m src.config_tools inline-browser` writes `config/browser.json` into `config.yaml` as the managed `ytmusic.auth` block (idempotent, preserves the rest of the file).
 - `src/logger.py:9` — `setup_logging(level, output_file)`; `get_logger(name)`. **File-only** logging: writes to `<root>/logs/music_api_<ts>.log`, nothing to stdout.
@@ -303,7 +307,7 @@ are independent: different session files, separate connections.
 `update_playlists_map` (src/ytmusic.py:407): list playlists, drop `LM`/`SE`, for each fetch full playlist + artist set → `title(':'→' -') → {id, artists}` YAML written to `data/playlists_map_updated.yaml` (review, then replace `data/playlists_map.yaml`).
 
 ### 5. Download all playlists (YT)
-`download_all_playlists` (src/ytmusic.py:580): per playlist (excluding `EXCLUDED_PLAYLIST_IDS`) → folder `<ytmusic_download_dir>/<safe_title>/` → load `track_map_<safe_title>.yaml` if present → skip tracks whose `videoId` is in the map **and** whose file still exists on disk → download via `download_track` (yt-dlp) → update map (every 5 entries + at end) → aggregate stats printed and logged. A `None` return from `download_track` counts as a failure and the reason is in `logs/download_log_<ts>.log`.
+`download_all_playlists` (src/ytmusic.py:865): per playlist (excluding `EXCLUDED_PLAYLIST_IDS`) → folder `<ytmusic_download_dir>/<safe_title>/` → load `track_map_<safe_title>.yaml` if present → skip tracks whose `videoId` is in the map **and** whose file still exists on disk → download via `download_track` (yt-dlp) → write the `.lrc` lyrics sidecar → update map (every 5 entries + at end) → aggregate stats printed and logged. A `None` return from `download_track` counts as a failure and the reason is in `logs/download_log_<ts>.log`. YT menu 9 runs `download_missing_lyrics`, which walks the same track maps and backfills sidecars for already-downloaded files.
 
 ### 6. Sync playlists from YAML (Ya, destructive)
 `sync_playlists_from_yaml` (src/yamusic.py:193): read `data/yamusic.yaml` → index existing playlists by title → create missing ones (`users_playlists_create`) → **clear** each playlist (`delete_tracks_from_playlist`) → select liked tracks where `track artists ∩ playlist artists ≠ ∅` → insert in batches of 50 with the latest revision per batch (API limit workaround).
@@ -337,6 +341,7 @@ are independent: different session files, separate connections.
 | `data/yamusic.yaml` | Ya menu 4 / user | `Title: {kind: 1084, artists: [..]}` |
 | `data/temp_playlist_map.yaml` | Ya menu 4 | same schema as `data/yamusic.yaml` |
 | `<ytmusic_download_dir>/<P>/track_map_<P>.yaml` | flow 5 | `<video_id>: {video_id, title, artist, file_path, filename, playlist, playlist_id, downloaded_at}` |
+| `<ytmusic_download_dir>/<P>/<artist> - <title>.lrc` | flow 5 / YT menu 9 | LRC: `[ti:]`/`[ar:]`/`[al:]`/`[by:]`/`[re:]`/`[offset:]` header + `[mm:ss.xx]line` (timed) or bare lines (plain) |
 | `logs/tracks.txt` | YT menu 4 | TSV: `artist \t title \t videoId` |
 | `logs/tracks.json` | flow 1 | `{liked_tracks: [{artist,name}], not_found: [...], errors: [...]}` |
 | `logs/music_api_<ts>.log` | src/logger.py | timestamped app log |
@@ -367,3 +372,4 @@ All YAML in the repo uses UTF-8 with `allow_unicode=True` (Cyrillic/Georgian tit
 11. **Buildin map sync has no record deletion.** `BuildinClient` is generic, and `src/buildin_maps.py` adds the playlist-map workflow; the Buildin MCP API exposes no record-deletion tool, so removing a playlist locally leaves an orphan in Buildin (export reports it) that must be deleted in the UI. Importing keeps a platform's local YAML file when Buildin has no records for that platform, to avoid accidental wipes.
 12. **Google Drive scope trap.** Tokens minted with a narrower scope (e.g. the read-only `drive.metadata.readonly` from the quickstart example) authenticate fine but fail uploads with HTTP 403 `insufficientPermissions`. Log out and log in again after changing `google_drive.scopes`. Also, an OAuth consent screen left in *Testing* mode expires refresh tokens after 7 days — the CLI then asks for a new login.
 13. **Drive uploads replace same-named files.** `upload_file` updates an existing file with the same name in the target folder (no duplicates on repeated backups), which also means a manually edited file with that name is overwritten — upload into a dedicated folder (`google_drive.folder`, default `Music`) to keep the blast radius small.
+14. **Timed lyrics require a logged-out client.** `get_lyrics(..., timestamps=True)` switches `ytmusicapi` to the `ANDROID_MUSIC` context, and YouTube answers HTTP 400 when that request carries the browser auth headers from `ytmusic.auth`. `YTMusicClient._lyrics_client()` therefore uses a second, unauthenticated `YTMusic` sharing the same proxied session; the authenticated client is only a plain-text fallback. Timed lyrics are also not available for every track — the sidecar then contains the plain text. LRC generation itself lives in `src/lyrics.py`; write failures never fail a download.
