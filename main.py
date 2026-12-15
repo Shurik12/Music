@@ -15,6 +15,7 @@ from src import (
     TelegramClient,
     TelegramUserClient,
     GoogleDriveClient,
+    YouTubeChannelClient,
     CLI
 )
 from src.buildin import DEFAULT_MCP_URL
@@ -34,8 +35,8 @@ def _resolve_proxy(section: Dict, args, key: str = "ytmusic") -> Optional[str]:
     `<key>.proxy` may be a URL, `system`/`auto` to use the system proxy
     explicitly, or `false`/empty to force a direct connection (useful when a
     transparent DPI-bypass such as zapret is in use and the system proxy should
-    be ignored). `None` means a direct connection. Used for `ytmusic` and
-    `google_drive`; Yandex Music always connects directly.
+    be ignored). `None` means a direct connection. Used for `ytmusic`,
+    `google_drive` and `youtube`; Yandex Music always connects directly.
     """
     if args.no_proxy:
         return None
@@ -169,9 +170,35 @@ def main() -> None:
              else "not configured"),
         )
 
+        # YouTube Data API v3 channel client (OAuth). Lazy like Google Drive:
+        # no network access and no Google-library import until a channel menu
+        # action runs. Reuses the google_drive OAuth client when youtube has no
+        # client_id/client_secret of its own.
+        youtube_config = config.get("youtube") or {}
+        if not isinstance(youtube_config, dict):
+            raise ValueError("config 'youtube' section must be a mapping")
+        youtube_proxy = _resolve_proxy(youtube_config, args, "youtube")
+        logger.info(
+            "YouTube Channel proxy: %s",
+            youtube_proxy or "none (direct connection)",
+        )
+        youtube_channel = YouTubeChannelClient(
+            youtube_config,
+            config_path=paths.resolve_config(args.config),
+            proxy=youtube_proxy,
+            fallback_config=google_drive_config,
+        )
+        logger.info(
+            "YouTube Channel: %s",
+            "authorized" if youtube_channel.is_authorized() else
+            ("configured, login required" if youtube_channel.configured
+             else "not configured"),
+        )
+
         # Start CLI interface
         cli = CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user,
-                  google_drive=google_drive)
+                  google_drive=google_drive,
+                  youtube_channel=youtube_channel)
         cli.run()
         
         logger.info("Transfer completed successfully")

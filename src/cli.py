@@ -1,6 +1,7 @@
 import json
 import os
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Optional
 
 from . import color, paths
@@ -9,6 +10,7 @@ from .ytmusic import YTMusicClient
 from .buildin import BuildinClient, BuildinError
 from .buildin_maps import MapSyncError, export_maps, import_maps, write_imported_maps
 from .googledrive import FOLDER_MIME, GoogleDriveClient, GoogleDriveError
+from .youtube import YouTubeChannelClient, YouTubeChannelError
 from .telegram import TelegramClient, TelegramError
 from .telegram_user import TelegramUserClient
 from .telegram_commands import create_handler
@@ -63,11 +65,24 @@ class CLI:
         "Upload downloads folder",
         "Log out",
     ]
+    YOUTUBE_CHANNEL_MENU = [
+        "Log in",
+        "Status",
+        "Upload video",
+        "Update video",
+        "Set thumbnail",
+        "Create playlist",
+        "List playlists",
+        "Add video to playlist",
+        "List channel videos",
+        "Log out",
+    ]
     def __init__(self, yamusic: YaMusicHandle, ytmusic: YTMusicClient,
                  buildin: BuildinClient, args,
                  telegram: Optional[TelegramClient] = None,
                  telegram_user: Optional[TelegramUserClient] = None,
-                 google_drive: Optional[GoogleDriveClient] = None) -> None:
+                 google_drive: Optional[GoogleDriveClient] = None,
+                 youtube_channel: Optional[YouTubeChannelClient] = None) -> None:
         self.yamusic = yamusic
         self.ytmusic = ytmusic
         self.buildin = buildin
@@ -75,8 +90,9 @@ class CLI:
         self.telegram = telegram
         self.telegram_user = telegram_user
         self.google_drive = google_drive
+        self.youtube_channel = youtube_channel
         self.running = True
-        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram' or 'gdrive'
+        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram', 'gdrive' or 'youtube_channel'
 
     @staticmethod
     def _select(title: str, items: list[str],
@@ -155,6 +171,10 @@ class CLI:
                     idx = key - 49
                     if idx < n:
                         selected[0] = idx
+                        break
+                elif key == ord('0'):  # '0' quick-picks the 10th item
+                    if 9 < n:
+                        selected[0] = 9
                         break
             return selected[0]
 
@@ -825,6 +845,385 @@ class CLI:
         gd.logout()
         print(color.green("Google Drive token revoked and cleared from config."))
 
+    # ------------------------------------------------------------------ YouTube Channel
+    def _need_youtube_channel(self) -> Optional[YouTubeChannelClient]:
+        """Return the YouTube channel client, or None with a message."""
+        if self.youtube_channel is None:
+            print(color.red(
+                "YouTube Channel is not available (not initialized)."
+            ))
+            return None
+        return self.youtube_channel
+
+    def youtube_channel_ensure_login(self) -> bool:
+        """Log in on demand before running a command that needs YouTube auth."""
+        yt = self._need_youtube_channel()
+        if yt is None:
+            return False
+        if not yt.configured:
+            print(color.red(
+                "YouTube is not configured — add `youtube.client_id`/"
+                "`youtube.client_secret` (or reuse `google_drive.client_id`/"
+                "`google_drive.client_secret`) to config/config.yaml"
+            ))
+            return False
+        if yt.is_authorized():
+            return True
+        print(color.yellow(
+            "YouTube channel authorization is required for this command."
+        ))
+        return self.youtube_channel_login()
+
+    def youtube_channel_login(self) -> bool:
+        yt = self._need_youtube_channel()
+        if yt is None:
+            return False
+        try:
+            data = yt.login()
+        except YouTubeChannelError as e:
+            print(color.red(f"YouTube login failed: {e}"))
+            return False
+        except Exception as e:
+            print(color.red(
+                f"YouTube login failed: {type(e).__name__}: {e}"
+            ))
+            return False
+
+        account = data.get("account") or "your YouTube channel"
+        channel_id = data.get("channel_id")
+        suffix = f" ({channel_id})" if channel_id else ""
+        print(color.green(f"Logged in to YouTube channel: {account}{suffix}"))
+        if not data.get("refresh_token"):
+            print(color.yellow(
+                "Google did not issue a refresh token; you may need to log in "
+                "again when the access token expires."
+            ))
+        return True
+
+    def youtube_channel_status(self) -> None:
+        yt = self._need_youtube_channel()
+        if yt is None:
+            return
+        info = yt.status()
+        print(color.cyan_bold("YouTube Channel"))
+        print(f"  OAuth client configured: {color.green('yes') if info['configured'] else color.red('no')}")
+        print(f"  Authorized: {color.green('yes') if info['authorized'] else color.yellow('no')}")
+        if info.get("account"):
+            print(f"  Channel: {info['account']}")
+        if info.get("channel_id"):
+            print(f"  Channel ID: {info['channel_id']}")
+        if info.get("expiry"):
+            print(f"  Access token expires: {info['expiry']}")
+        print(f"  Default privacy: {info['default_privacy']}")
+        print(f"  Config file: {info['config_file']}")
+        if not info["authorized"]:
+            return
+        try:
+            channel = yt.channel_info()
+        except Exception as e:
+            print(color.yellow(f"  (could not query YouTube: {e})"))
+            return
+        snippet = channel.get("snippet") or {}
+        stats = channel.get("statistics") or {}
+        print(f"  Channel title: {snippet.get('title') or '?'}")
+        print(
+            f"  Subscribers: {stats.get('subscriberCount', 'hidden')}  "
+            f"Videos: {stats.get('videoCount', '?')}"
+        )
+
+    @staticmethod
+    def _parse_tags(raw: str) -> list[str]:
+        return [t.strip() for t in raw.split(",") if t.strip()]
+
+    def youtube_channel_upload_video(self) -> None:
+        yt = self._need_youtube_channel()
+        if yt is None or not self.youtube_channel_ensure_login():
+            return
+        default_dir = str(self.ytmusic.download_dir)
+        raw = input(
+            color.bold(f"Local video file (path, or name inside {default_dir}): ")
+        ).strip()
+        if not raw:
+            print(color.yellow("No file given."))
+            return
+        candidate = paths.resolve(raw)
+        local = candidate
+        if not candidate.is_file() and not Path(raw).expanduser().is_absolute():
+            inside_downloads = paths.resolve(default_dir) / raw
+            if inside_downloads.is_file():
+                local = inside_downloads
+        if not local.is_file():
+            print(color.red(f"Not a file: {local}"))
+            return
+        title = input(color.bold(f"Title [{local.stem}]: ")).strip() or local.stem
+        description = input(color.bold("Description: ")).strip()
+        tags = self._parse_tags(input(color.bold("Tags (comma-separated): ")).strip())
+        privacy = input(
+            color.bold(f"Privacy (private/unlisted/public) [{yt.default_privacy}]: ")
+        ).strip() or yt.default_privacy
+        category = input(
+            color.bold(f"Category ID [{yt.default_category_id}]: ")
+        ).strip() or yt.default_category_id
+        thumbnail = input(
+            color.bold("Thumbnail path (optional, jpg/png <= 2MB): ")
+        ).strip()
+        playlist_id = input(
+            color.bold("Add to playlist ID (optional): ")
+        ).strip()
+        notify = input(
+            color.bold("Notify subscribers? [y/N]: ")
+        ).strip().lower() in ("y", "yes")
+        if input(
+            f"Upload '{title}' ({privacy}) from {local.name}? [y/N] "
+        ).strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+
+        def _progress(done: int, total: int) -> None:
+            if total:
+                pct = min(100.0, done * 100.0 / total)
+                print(f"\r  Uploading… {pct:5.1f}%", end="", flush=True)
+
+        try:
+            result = yt.upload_video(
+                local,
+                title=title,
+                description=description,
+                tags=tags,
+                category_id=category,
+                privacy=privacy,
+                thumbnail=paths.resolve(thumbnail) if thumbnail else None,
+                playlist_id=playlist_id or None,
+                notify_subscribers=notify,
+                progress=_progress,
+            )
+        except YouTubeChannelError as e:
+            print()
+            print(color.red(f"Upload failed: {e}"))
+            return
+        except Exception as e:
+            print()
+            print(color.red(f"Upload failed: {type(e).__name__}: {e}"))
+            return
+        print()
+        print(color.green(
+            f"Uploaded '{result.get('title')}' ({result.get('privacy')}): "
+            f"{result.get('url')}"
+        ))
+        if result.get("thumbnail_set"):
+            print(color.green("  Thumbnail set."))
+        if result.get("thumbnail_error"):
+            print(color.yellow(
+                f"  Video uploaded, but thumbnail failed: {result['thumbnail_error']}"
+            ))
+        if result.get("playlist_added"):
+            print(color.green(f"  Added to playlist {playlist_id}."))
+        if result.get("playlist_error"):
+            print(color.yellow(
+                f"  Video uploaded, but playlist add failed: "
+                f"{result['playlist_error']}"
+            ))
+        self._notify_telegram(
+            f"📺 YouTube: uploaded '{result.get('title')}' ({result.get('privacy')}) "
+            f"{result.get('url')}"
+        )
+
+    def youtube_channel_update_video(self) -> None:
+        yt = self._need_youtube_channel()
+        if yt is None or not self.youtube_channel_ensure_login():
+            return
+        video_id = input(color.bold("Video ID to update: ")).strip()
+        if not video_id:
+            print(color.yellow("No video ID given."))
+            return
+        title = input(color.bold("New title (blank = keep): ")).strip()
+        description = input(color.bold("New description (blank = keep): ")).strip()
+        tags_raw = input(
+            color.bold("New tags (comma-separated, blank = keep): ")
+        ).strip()
+        privacy = input(
+            color.bold("New privacy (private/unlisted/public, blank = keep): ")
+        ).strip().lower()
+        if not (title or description or tags_raw or privacy):
+            print(color.yellow("Nothing to update."))
+            return
+        if input(
+            f"Apply changes to video {video_id}? [y/N] "
+        ).strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        try:
+            updated = yt.update_video(
+                video_id,
+                title=title or None,
+                description=description or None,
+                tags=self._parse_tags(tags_raw) if tags_raw else None,
+                privacy=privacy or None,
+            )
+        except YouTubeChannelError as e:
+            print(color.red(f"Update failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(f"Update failed: {type(e).__name__}: {e}"))
+            return
+        snippet = updated.get("snippet") or {}
+        status = updated.get("status") or {}
+        print(color.green(
+            f"Updated '{snippet.get('title', video_id)}' "
+            f"(privacy: {status.get('privacyStatus', '?')})"
+        ))
+
+    def youtube_channel_set_thumbnail(self) -> None:
+        yt = self._need_youtube_channel()
+        if yt is None or not self.youtube_channel_ensure_login():
+            return
+        video_id = input(color.bold("Video ID: ")).strip()
+        raw = input(color.bold("Thumbnail image path: ")).strip()
+        if not video_id or not raw:
+            print(color.yellow("Video ID and image path are required."))
+            return
+        if input(
+            f"Set thumbnail {raw} for video {video_id}? [y/N] "
+        ).strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        try:
+            yt.set_thumbnail(video_id, paths.resolve(raw))
+        except YouTubeChannelError as e:
+            print(color.red(f"Thumbnail failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(f"Thumbnail failed: {type(e).__name__}: {e}"))
+            return
+        print(color.green(f"Thumbnail set for video {video_id}."))
+
+    def youtube_channel_create_playlist(self) -> None:
+        yt = self._need_youtube_channel()
+        if yt is None or not self.youtube_channel_ensure_login():
+            return
+        title = input(color.bold("Playlist title: ")).strip()
+        if not title:
+            print(color.yellow("No title given."))
+            return
+        description = input(color.bold("Description: ")).strip()
+        privacy = input(
+            color.bold(f"Privacy (private/unlisted/public) [{yt.default_privacy}]: ")
+        ).strip() or yt.default_privacy
+        if input(
+            f"Create playlist '{title}' ({privacy})? [y/N] "
+        ).strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        try:
+            result = yt.create_playlist(title, description=description, privacy=privacy)
+        except YouTubeChannelError as e:
+            print(color.red(f"Playlist creation failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(
+                f"Playlist creation failed: {type(e).__name__}: {e}"
+            ))
+            return
+        print(color.green(
+            f"Created playlist '{title}' ({result.get('id')})"
+        ))
+
+    def youtube_channel_list_playlists(self) -> None:
+        yt = self._need_youtube_channel()
+        if yt is None or not self.youtube_channel_ensure_login():
+            return
+        try:
+            result = yt.list_playlists()
+        except YouTubeChannelError as e:
+            print(color.red(f"Listing failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(f"Listing failed: {type(e).__name__}: {e}"))
+            return
+        items = result.get("items") or []
+        if not items:
+            print(color.yellow("No channel playlists found."))
+            return
+        print(color.cyan(f"  {len(items)} playlist(s):"))
+        for item in items:
+            snippet = item.get("snippet") or {}
+            status = item.get("status") or {}
+            details = item.get("contentDetails") or {}
+            print(
+                f"  {color.bold(snippet.get('title', '?'))}  "
+                f"[{status.get('privacyStatus', '?')}]  "
+                f"({details.get('itemCount', '?')} items)"
+            )
+            print(f"    id: {item.get('id')}")
+        if result.get("nextPageToken"):
+            print(color.yellow(
+                "  (more playlists available — run the command again or "
+                "narrow max_results)"
+            ))
+
+    def youtube_channel_add_to_playlist(self) -> None:
+        yt = self._need_youtube_channel()
+        if yt is None or not self.youtube_channel_ensure_login():
+            return
+        video_id = input(color.bold("Video ID: ")).strip()
+        playlist_id = input(color.bold("Playlist ID: ")).strip()
+        if not video_id or not playlist_id:
+            print(color.yellow("Video ID and playlist ID are required."))
+            return
+        if input(
+            f"Add video {video_id} to playlist {playlist_id}? [y/N] "
+        ).strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        try:
+            yt.add_to_playlist(playlist_id, video_id)
+        except YouTubeChannelError as e:
+            print(color.red(f"Add failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(f"Add failed: {type(e).__name__}: {e}"))
+            return
+        print(color.green(f"Added video {video_id} to playlist {playlist_id}."))
+
+    def youtube_channel_list_videos(self) -> None:
+        yt = self._need_youtube_channel()
+        if yt is None or not self.youtube_channel_ensure_login():
+            return
+        try:
+            result = yt.list_channel_videos()
+        except YouTubeChannelError as e:
+            print(color.red(f"Listing failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(f"Listing failed: {type(e).__name__}: {e}"))
+            return
+        videos = result.get("videos") or []
+        if not videos:
+            print(color.yellow("No videos on the channel."))
+            return
+        print(color.cyan(f"  {len(videos)} newest video(s):"))
+        for video in videos:
+            print(
+                f"  {color.bold(video.get('title') or '?')}  "
+                f"{video.get('published_at', '')}"
+            )
+            print(f"    video id: {video.get('video_id')}")
+        if result.get("next_page_token"):
+            print(color.yellow(
+                "  (more videos available — pass page_token in code or "
+                "increase max_results)"
+            ))
+
+    def youtube_channel_logout(self) -> None:
+        yt = self._need_youtube_channel()
+        if yt is None:
+            return
+        if input("Log out of YouTube channel and revoke the token? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        yt.logout()
+        print(color.green("YouTube token revoked and cleared from config."))
+
     def run(self) -> None:
         """Main CLI loop"""
         print(color.cyan_bold("  Music Library CLI"))
@@ -835,14 +1234,14 @@ class CLI:
                 if self.mode is None:
                     idx = self._select("Select API Mode",
                                        ["YouTube Music", "Yandex Music", "Buildin AI",
-                                        "Telegram", "Google Drive"],
+                                        "Telegram", "Google Drive", "YouTube Channel"],
                                        back_label="Exit")
                     if idx == -1:
                         print("\n" + color.cyan("Goodbye!"))
                         self.running = False
                         break
                     self.mode = ['ytmusic', 'yamusic', 'buildin', 'telegram',
-                                 'gdrive'][idx]
+                                 'gdrive', 'youtube_channel'][idx]
 
                 # YouTube Music mode
                 elif self.mode == 'ytmusic':
@@ -884,6 +1283,16 @@ class CLI:
                         self.mode = None
                         continue
                     self._dispatch_google_drive(idx)
+
+                # YouTube Channel mode
+                elif self.mode == 'youtube_channel':
+                    idx = self._select("YouTube Channel",
+                                       self.YOUTUBE_CHANNEL_MENU,
+                                       back_label="Back")
+                    if idx == -1:
+                        self.mode = None
+                        continue
+                    self._dispatch_youtube_channel(idx)
 
             except KeyboardInterrupt:
                 print("\n\n" + color.cyan("Goodbye!"))
@@ -970,6 +1379,23 @@ class CLI:
             self.google_drive_upload_file,
             self.google_drive_upload_directory,
             self.google_drive_logout,
+        ]
+        cmds[idx]()
+        self._pause()
+
+    def _dispatch_youtube_channel(self, idx: int) -> None:
+        assert 0 <= idx < len(self.YOUTUBE_CHANNEL_MENU), f"Invalid YouTube Channel menu index: {idx}"
+        cmds = [
+            self.youtube_channel_login,
+            self.youtube_channel_status,
+            self.youtube_channel_upload_video,
+            self.youtube_channel_update_video,
+            self.youtube_channel_set_thumbnail,
+            self.youtube_channel_create_playlist,
+            self.youtube_channel_list_playlists,
+            self.youtube_channel_add_to_playlist,
+            self.youtube_channel_list_videos,
+            self.youtube_channel_logout,
         ]
         cmds[idx]()
         self._pause()
