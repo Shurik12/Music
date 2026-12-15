@@ -92,3 +92,20 @@ ytmusic_download_lyrics: true
 #     # credentials_file: config/google_drive_credentials.json  # instead of id/secret
 #     # proxy: system        # like ytmusic.proxy: URL | system | false; absent = auto
 
+# Optional: YouTube Data API v3 (channel uploads/playlists). Enable the
+# "YouTube Data API v3" in the same Google Cloud project and add the YouTube
+# scopes (`.../auth/youtube.upload`, `.../auth/youtube`) on the OAuth consent
+# screen's "Data access" page. One Desktop-app OAuth client can be reused for
+# both Drive and YouTube: omit client_id/client_secret here to fall back to
+# `google_drive.client_id`/`google_drive.client_secret`. The app writes the
+# token into a separate managed `youtube_token` block (mode 0600, gitignored).
+# YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET override the values for one-off runs.
+#   youtube:
+#     # client_id / client_secret optional when google_drive has them
+#     default_privacy: private   # private | unlisted | public
+#     category_id: "22"          # YouTube category (10 = Music); default 22
+#     # scopes: [https://www.googleapis.com/auth/youtube.upload,
+#     #          https://www.googleapis.com/auth/youtube]   # default
+#     # credentials_file: config/google_drive_credentials.json  # instead of id/secret
+#     # proxy: system        # URL | system | false; absent = auto (system proxy)
+

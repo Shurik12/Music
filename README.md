@@ -13,6 +13,7 @@ It can:
 - Track already-downloaded tracks per playlist with `track_map_*.yaml` files (resumable downloads).
 - Optional **Buildin.ai** integration over MCP (OAuth login, generic tool browser) as a foundation for music ↔ Buildin workflows.
 - Optional **Google Drive** backup (OAuth login, list files, upload files or a whole downloads folder).
+- Optional **YouTube channel** tools via YouTube Data API v3 (upload videos, metadata/thumbnails, channel playlists), reusing the Google Drive OAuth client.
 - Optional **Telegram bot** (Bot API): push notifications after sync/downloads and run commands (`/transfer`, `/download`, …) from a chat.
 
 ## Requirements
@@ -27,6 +28,7 @@ It can:
   - Telegram bot token / api_id / api_hash / MTProxy secret (optional)
   - YouTube Music browser auth (`ytmusic.auth` in `config/config.yaml`; legacy `config/browser.json` is still accepted)
   - Google Drive OAuth client id/secret (optional; `google_drive` in `config/config.yaml`)
+  - YouTube Data API v3 (optional; reuses `google_drive` OAuth client, token in `youtube_token`)
 
 Dependencies are managed with [uv](https://docs.astral.sh/uv/) — declared in `pyproject.toml`, pinned in `uv.lock`:
 
@@ -275,13 +277,46 @@ and an explicit URL pins a proxy. `--no-proxy` / `--proxy-port N` also apply.
 
 **5 (Log out)** revokes the token at Google and clears the block.
 
+### YouTube Channel (optional)
+
+The YouTube Data API v3 integration manages your **YouTube channel** (video
+uploads, metadata/thumbnails, channel playlists). It is separate from the
+cookie-based **YouTube Music** client and stays inactive until a YouTube
+Channel command is used.
+
+1. In the same Google Cloud project, **enable the YouTube Data API v3** and add
+   the YouTube scopes on the OAuth consent screen's **Data access** page
+   (`.../auth/youtube.upload` and `.../auth/youtube`).
+2. You can reuse the **same Desktop-app OAuth client** as Google Drive — omit
+   `youtube.client_id`/`client_secret` and the app falls back to
+   `google_drive.client_id`/`client_secret`:
+
+   ```yaml
+   youtube:
+     default_privacy: private   # private | unlisted | public
+     category_id: "22"          # YouTube category (10 = Music)
+     # scopes: [https://www.googleapis.com/auth/youtube.upload,
+     #          https://www.googleapis.com/auth/youtube]
+     # proxy: system            # same rules as ytmusic.proxy
+   ```
+
+   `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` override the config.
+3. Choose mode **6 (YouTube Channel)** and run **1 (Log in)**. The token is
+   stored in its own app-managed `youtube_token` block in `config/config.yaml`
+   (mode `0600`, gitignored), so logging out of Drive does not affect YouTube.
+
+Notes: the default API quota is 10,000 units/day and one upload costs 1600
+units (~6 uploads/day); projects that have not passed the YouTube API audit can
+publish uploads only after switching visibility manually, so `private` is the
+safe default.
+
 ## Usage
 
 ```bash
 uv run main.py             # or: make run
 ```
 
-The tool is an interactive menu. Pick an API mode (YouTube Music, Yandex Music, Buildin AI, Telegram or Google Drive), then issue commands.
+The tool is an interactive menu. Pick an API mode (YouTube Music, Yandex Music, Buildin AI, Telegram, Google Drive or YouTube Channel), then issue commands.
 
 ### YouTube Music mode
 
@@ -378,12 +413,32 @@ of creating duplicates, and continue past per-file errors, reporting the
 failures at the end; a Telegram notification is sent when configured. The
 default Drive folder is `google_drive.folder` (`Music`).
 
+### YouTube Channel mode
+
+Requires the `youtube:` setup above (see [YouTube Channel (optional)](#youtube-channel-optional)).
+
+| # | Command | What it does |
+|---|---------|--------------|
+| 1 | Log in | Browser OAuth with YouTube scopes; token saved to `config.yaml` (`youtube_token`) |
+| 2 | Status | Prints auth state and channel title/subscribers/video count |
+| 3 | Upload video | Prompts for a local file, title, description, tags, privacy, category, optional thumbnail/playlist; resumable upload with progress |
+| 4 | Update video | Changes title/description/tags/privacy of an existing video by id |
+| 5 | Set thumbnail | Uploads a custom jpg/png thumbnail (≤ 2 MB) for a video id |
+| 6 | Create playlist | Creates a channel playlist with the chosen privacy |
+| 7 | List playlists | Lists channel playlists with ids, privacy and item counts |
+| 8 | Add video to playlist | Appends a video id to a playlist id |
+| 9 | List channel videos | Prints the newest uploads from the channel's uploads playlist |
+| 10 | Log out | Revokes the token at Google and clears `youtube_token` |
+
+Items 3–9 start the login flow automatically when not authorized, and successful
+uploads send a Telegram notification when configured.
+
 ### CLI flags
 
 ```
 --config PATH      Config file (default: config/config.yaml)
 --output NAME      Output JSON for transfer results (default: tracks.json, relative paths go to logs/)
---no-proxy         Connect directly, ignoring the system proxy and ytmusic/google_drive `proxy`
+--no-proxy         Connect directly, ignoring the system proxy and ytmusic/google_drive/youtube `proxy`
 --proxy-port N     Use socks5://127.0.0.1:N (e.g. 9150 for Tor); overrides config
 --no-lyrics        Do not save synced lyrics (.lrc) for YouTube Music downloads
 --log-level LEVEL  DEBUG|INFO|WARNING|ERROR|CRITICAL (default: INFO)
@@ -403,11 +458,12 @@ src/track.py            Track named tuple (artist, name)
 src/buildin.py          Buildin.ai MCP client (OAuth login, tool calls)
 src/buildin_maps.py     Playlist-map sync with a Buildin database
 src/googledrive.py      Google Drive client (OAuth login, list, upload)
+src/youtube.py          YouTube channel client (Data API v3 uploads/playlists)
 src/paths.py            Project-wide path constants (anchored to the repo root)
 src/config.py           YAML config loader
 src/args.py             argparse definitions
 src/logger.py           File-only logging setup
-config/config.yaml      Yandex token + Telegram/Buildin/Google Drive credentials (gitignored)
+config/config.yaml      Yandex token + Telegram/Buildin/Google Drive/YouTube credentials (gitignored)
 config/ex_config.yaml   Example config template
 config/browser.json     Legacy YouTube auth (optional, gitignored)
 config/buildin_music.json   Cached Buildin page/database IDs (gitignored)
@@ -461,8 +517,8 @@ All paths are anchored to the repository root, so the CLI can be launched from a
 
 ## Security notes
 
-- `config/config.yaml` holds the live Yandex token, Telegram credentials, Buildin OAuth tokens and the Google Drive OAuth client secret + token; it is gitignored and written with mode `0600` — never commit or paste it.
-- Google OAuth client JSON files (`google_drive.credentials_file`) contain the client secret. Keep them outside the repo or under `config/` with a `*credentials*.json` / `*oauth*.json` name — those patterns are gitignored.
+- `config/config.yaml` holds the live Yandex token, Telegram credentials, Buildin OAuth tokens and the Google OAuth client secret + tokens (`google_drive_token` and `youtube_token`; one OAuth client secret can be reused by both); it is gitignored and written with mode `0600` — never commit or paste it.
+- Google OAuth client JSON files (`google_drive.credentials_file` / `youtube.credentials_file`) contain the client secret. Keep them outside the repo or under `config/` with a `*credentials*.json` / `*oauth*.json` name — those patterns are gitignored.
 - YouTube auth cookies now live in `config/config.yaml` (`ytmusic.auth`), which is gitignored and mode `0600`. The legacy `config/browser.json` (if present) is still honoured as a fallback and stays gitignored. Do not paste their contents anywhere. Re-export procedure: README → *Re-exporting YouTube auth* — use DevTools **Copy as fetch (Node.js)**, not plain *Copy as fetch* (which drops the `Cookie` header).
 - `config/buildin_music.json` only contains Buildin page/database IDs (no secrets) but is gitignored because it is local state.
 - `downloads/`, `logs/` and `__pycache__/` are generated and gitignored.

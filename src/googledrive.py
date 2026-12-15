@@ -21,12 +21,16 @@ import mimetypes
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
-from urllib.parse import urlparse
-
-import yaml
 
 from . import paths
-from .config import update_section
+from .google_oauth import (
+    GoogleTokenStore,
+    auth_request,
+    proxy_info,
+    read_credentials_file,
+    revoke_token,
+    run_installed_flow,
+)
 
 if TYPE_CHECKING:  # heavy Google imports stay out of the module import path
     from google.oauth2.credentials import Credentials
@@ -47,113 +51,11 @@ class GoogleDriveError(RuntimeError):
     """Raised for Google Drive OAuth/API failures with a user-readable message."""
 
 
-def _proxy_info(url: Optional[str]) -> Any:
-    """Build an ``httplib2.ProxyInfo`` for a proxy URL (``None`` = direct).
-
-    ``httplib2`` only reads proxy environment variables by default, while this
-    project resolves proxies through ``src/proxy.py`` (env vars, then GNOME
-    settings). Passing the resolved value explicitly keeps Drive on the same
-    route as YouTube/Telegram and makes ``proxy: false`` really mean direct.
-    """
-    if not url:
-        return None
-
-    import httplib2
-    import socks
-
-    parsed = urlparse(url if "://" in url else f"http://{url}")
-    scheme = (parsed.scheme or "http").lower()
-    proxy_types = {
-        "http": socks.PROXY_TYPE_HTTP,
-        "https": socks.PROXY_TYPE_HTTP,
-        "socks4": socks.PROXY_TYPE_SOCKS4,
-        "socks5": socks.PROXY_TYPE_SOCKS5,
-    }
-    proxy_type = proxy_types.get(scheme)
-    if proxy_type is None or not parsed.hostname:
-        raise GoogleDriveError(
-            f"Unsupported proxy URL {url!r} "
-            "(use http://, socks4:// or socks5://host:port)"
-        )
-    return httplib2.ProxyInfo(
-        proxy_type,
-        parsed.hostname,
-        parsed.port or (1080 if scheme.startswith("socks") else 8080),
-        proxy_user=parsed.username,
-        proxy_pass=parsed.password,
-    )
-
-
-class GoogleDriveTokenStore:
-    """OAuth credentials stored in the ``google_drive_token`` block of YAML.
-
-    Only the values the Google credentials object needs are written back, which
-    keeps ``config/config.yaml`` readable and free of token-response noise.
-    """
-
-    KEEP = (
-        "token",
-        "refresh_token",
-        "token_uri",
-        "client_id",
-        "client_secret",
-        "scopes",
-        "universe_domain",
-        "expiry",
-        "account",
-    )
+class GoogleDriveTokenStore(GoogleTokenStore):
+    """OAuth credentials stored in the ``google_drive_token`` block of YAML."""
 
     def __init__(self, config_path: Union[str, Path], section: str = TOKEN_SECTION):
-        # Anchor relative paths to the repository root (same rule as every
-        # other runtime path), so the store works from any CWD.
-        self.path = paths.resolve(config_path)
-        self.section = section
-        # config.yaml holds the large YouTube auth block too; cache the parsed
-        # token so a status screen does not re-read/parse the file several times.
-        self._cache: Optional[Dict[str, Any]] = None
-
-    def load(self) -> Dict[str, Any]:
-        if self._cache is not None:
-            return dict(self._cache)
-        auth: Dict[str, Any] = {}
-        try:
-            config = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
-        except FileNotFoundError:
-            config = {}
-        except yaml.YAMLError as e:
-            raise GoogleDriveError(f"Corrupt config file {self.path}: {e}") from e
-        if isinstance(config, dict):
-            section = config.get(self.section) or {}
-            if isinstance(section, dict) and isinstance(section.get("auth"), dict):
-                auth = dict(section["auth"])
-        self._cache = auth
-        return dict(auth)
-
-    def save(self, data: Dict[str, Any]) -> None:
-        auth = {k: data[k] for k in self.KEEP if data.get(k) not in (None, "")}
-        section = {"auth": auth} if auth else {}
-        try:
-            update_section(self.path, self.section, section)
-        except ValueError as e:
-            raise GoogleDriveError(str(e)) from e
-        self._cache = auth
-
-    def clear(self) -> None:
-        self.save({})
-
-
-def _client_config(
-    client_id: str, client_secret: str
-) -> Dict[str, Dict[str, Any]]:
-    return {
-        "installed": {
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-            "token_uri": "https://oauth2.googleapis.com/token",
-            "redirect_uris": ["http://localhost"],
-        }
-    }
+        super().__init__(config_path, section, GoogleDriveError)
 
 
 class GoogleDriveClient:
@@ -204,21 +106,7 @@ class GoogleDriveClient:
     @staticmethod
     def _read_credentials_file(path: Path) -> tuple[str, str]:
         """Read ``client_id``/``client_secret`` from a Google credentials.json."""
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError as e:
-            raise GoogleDriveError(f"Credentials file not found: {path}") from e
-        except (OSError, json.JSONDecodeError) as e:
-            raise GoogleDriveError(f"Cannot read credentials file {path}: {e}") from e
-        block = data.get("installed") or data.get("web") or data
-        client_id = block.get("client_id")
-        client_secret = block.get("client_secret")
-        if not client_id or not client_secret:
-            raise GoogleDriveError(
-                f"{path} has no client_id/client_secret "
-                "(expected a Google OAuth client JSON)"
-            )
-        return str(client_id), str(client_secret)
+        return read_credentials_file(path, GoogleDriveError)
 
     # ===== Status =====
 
@@ -273,18 +161,13 @@ class GoogleDriveClient:
     def login(self) -> Dict[str, Any]:
         """Run the installed-app OAuth flow in a local browser and persist tokens."""
         self._require_client()
-        from google_auth_oauthlib.flow import InstalledAppFlow
-
-        flow = InstalledAppFlow.from_client_config(
-            _client_config(self.client_id, self.client_secret),
-            scopes=self.scopes,
+        credentials = run_installed_flow(
+            self.client_id,
+            self.client_secret,
+            self.scopes,
+            proxy=self.proxy,
+            error_cls=GoogleDriveError,
         )
-        try:
-            credentials = flow.run_local_server(
-                port=0, access_type="offline", prompt="consent"
-            )
-        except Exception as e:  # oauthlib raises a variety of errors
-            raise GoogleDriveError(f"Google login failed: {e}") from e
 
         data = json.loads(credentials.to_json())
         account = ""
@@ -314,22 +197,7 @@ class GoogleDriveClient:
         data = self.token_store.load()
         token = data.get("refresh_token") or data.get("token")
         if token:
-            try:
-                import requests
-
-                # Token goes in the POST body, not the query string, so it
-                # cannot leak into proxy/access logs.
-                with requests.Session() as session:
-                    session.trust_env = False
-                    if self.proxy:
-                        session.proxies = {"http": self.proxy, "https": self.proxy}
-                    session.post(
-                        "https://oauth2.googleapis.com/revoke",
-                        data={"token": token},
-                        timeout=10,
-                    )
-            except Exception as e:
-                logger.warning("Google token revoke failed: %s", e)
+            revoke_token(token, self.proxy)
         self.token_store.clear()
         self._service = None
 
@@ -338,7 +206,6 @@ class GoogleDriveClient:
     def _credentials(self) -> "Credentials":
         """Load stored credentials, refreshing them when expired."""
         self._require_client()
-        from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
 
         data = self.token_store.load()
@@ -362,7 +229,7 @@ class GoogleDriveClient:
         if not credentials.valid:
             if credentials.expired and credentials.refresh_token:
                 try:
-                    credentials.refresh(Request())
+                    credentials.refresh(auth_request(self.proxy))
                 except Exception as e:
                     raise GoogleDriveError(
                         "Google authorization expired and cannot be refreshed "
@@ -384,7 +251,9 @@ class GoogleDriveClient:
         from google_auth_httplib2 import AuthorizedHttp
         from googleapiclient.discovery import build
 
-        http = httplib2.Http(proxy_info=_proxy_info(self.proxy))
+        http = httplib2.Http(
+            proxy_info=proxy_info(self.proxy, GoogleDriveError)
+        )
         return build(
             "drive",
             "v3",

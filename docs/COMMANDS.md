@@ -16,8 +16,8 @@ uv run main.py [flags]         # or: make run
 |------|---------|--------|-------------|
 | `--config PATH` | `config/config.yaml` | wired | YAML file with the Yandex token; a bare name is looked up in `config/` (then the legacy repo root) |
 | `--output NAME` | `tracks.json` | wired | Transfer result JSON; relative paths are placed under `logs/` (main.py:30) |
-| `--no-proxy` | off | wired | Forces a direct connection, ignoring the system proxy and `ytmusic.proxy` |
-| `--proxy-port N` | — | wired | Routes YouTube calls through `socks5://127.0.0.1:N` (e.g. `9150` for Tor); wins over config and the system proxy |
+| `--no-proxy` | off | wired | Forces a direct connection, ignoring the system proxy and `ytmusic.proxy` / `google_drive.proxy` / `youtube.proxy` |
+| `--proxy-port N` | — | wired | Routes YouTube/Google calls through `socks5://127.0.0.1:N` (e.g. `9150` for Tor); wins over config and the system proxy |
 | `--no-lyrics` | off | wired | Skips synced-lyrics (`.lrc`) fetching for YouTube Music downloads; overrides `ytmusic_download_lyrics` |
 | `--log-level LEVEL` | `INFO` | wired | `DEBUG`–`CRITICAL` |
 | `--log-file NAME` | — | **parsed, unused** | Not passed to `setup_logging` |
@@ -37,7 +37,7 @@ uv run main.py [flags]         # or: make run
 
 **Flow:**
 
-1. **Mode selection** (curses): YouTube Music / Yandex Music / Buildin AI / Telegram / Google Drive. `q`/`Esc` exits.
+1. **Mode selection** (curses): YouTube Music / Yandex Music / Buildin AI / Telegram / Google Drive / YouTube Channel. `q`/`Esc` exits.
 2. Inside a mode (curses sub-menu): navigate, select a command. `q`/`Esc` returns to mode selection.
 3. After a command completes, `_pause()` prints `Press Enter to continue...` and waits — results stay on screen.
 4. `Ctrl+C` quits gracefully; unexpected exceptions print a red `Error: ...` and return to the menu.
@@ -134,6 +134,36 @@ same proxy resolution as YouTube: `google_drive.proxy` (URL | `system` |
 `false`, absent = system proxy), with `--no-proxy` / `--proxy-port N` taking
 precedence; HTTP and SOCKS4/SOCKS5 URLs are supported.
 
+## YouTube Channel mode
+
+Handler: `_dispatch_youtube_channel(idx)` (src/cli.py). Menu items in
+`CLI.YOUTUBE_CHANNEL_MENU`. The client is `YouTubeChannelClient` (src/youtube.py,
+YouTube Data API v3); it reuses the `google_drive` OAuth client when `youtube`
+has no id/secret and stores its token in the managed `youtube_token` block.
+Startup performs no YouTube network calls.
+
+| # | Action | Implementation | Side effects / notes |
+|---|--------|----------------|----------------------|
+| 1 | Log in | `youtube_channel_login` → `YouTubeChannelClient.login` | Desktop-app OAuth with `youtube.upload` + `youtube` scopes; writes `youtube_token` with channel title/id |
+| 2 | Status | `youtube_channel_status` → `status()` / `channel_info()` | Local auth state plus channel title, subscribers and video count |
+| 3 | Upload video | `youtube_channel_upload_video` → `upload_video()` | Prompts for file/title/description/tags/privacy/category/optional thumbnail/playlist; resumable upload with progress; confirms before uploading; Telegram notification on success |
+| 4 | Update video | `youtube_channel_update_video` → `update_video()` | Updates only the fields given (blank = keep) |
+| 5 | Set thumbnail | `youtube_channel_set_thumbnail` → `set_thumbnail()` | jpg/png up to 2 MB |
+| 6 | Create playlist | `youtube_channel_create_playlist` → `create_playlist()` | Channel playlist with privacy prompt |
+| 7 | List playlists | `youtube_channel_list_playlists` → `list_playlists()` | Prints title, privacy, item count and id |
+| 8 | Add video to playlist | `youtube_channel_add_to_playlist` → `add_to_playlist()` | Prompts for video id + playlist id |
+| 9 | List channel videos | `youtube_channel_list_videos` → `list_channel_videos()` | Newest uploads from the uploads playlist |
+| 10 | Log out | `youtube_channel_logout` → `logout()` | Revokes token and clears `youtube_token` |
+
+Items 3–9 call `youtube_channel_ensure_login` and start login when needed.
+Mutations (upload, update, thumbnail, playlist create/add) ask for `[y/N]`
+confirmation; upload validates the thumbnail before uploading and reports any
+post-upload thumbnail/playlist failure without hiding the uploaded video id.
+List commands warn when `nextPageToken` indicates more pages. Transient API
+errors (429/5xx/rate limits) are retried with bounded backoff, including inside
+the resumable upload loop. Quota costs: upload 1600 units, metadata update 50,
+thumbnail set 50, playlist insert 50, reads 1 (default quota 10,000 units/day).
+
 ## Direct file outputs
 
 All paths are relative to the repository root (see `src/paths.py`).
@@ -152,6 +182,7 @@ All paths are relative to the repository root (see `src/paths.py`).
 | Buildin 6 | Buildin page/database; `config/buildin_music.json` (ID cache) |
 | Buildin 7 | `data/playlists_map.yaml`, `data/yamusic.yaml` (+ `.bak` copies) |
 | Google Drive 1 | `config/config.yaml` (`google_drive_token` block) |
+| YouTube Channel 1 | `config/config.yaml` (`youtube_token` block) |
 | Google Drive 5 | Files/folders in the configured Google Drive folder (remote) |
 | every run | `logs/music_api_<timestamp>.log` |
 
