@@ -16,7 +16,7 @@ uv run main.py [flags]         # or: make run
 |------|---------|--------|-------------|
 | `--config PATH` | `config/config.yaml` | wired | YAML file with the Yandex token; a bare name is looked up in `config/` (then the legacy repo root) |
 | `--output NAME` | `tracks.json` | wired | Transfer result JSON; relative paths are placed under `logs/` (main.py:30) |
-| `--no-proxy` | off | wired | Forces a direct connection, ignoring the system proxy and `ytmusic.proxy` / `google_drive.proxy` / `youtube.proxy` |
+| `--no-proxy` | off | wired | Forces a direct connection, ignoring the system proxy and `ytmusic.proxy` / `google_drive.proxy` / `youtube.proxy` / `biliup.proxy` |
 | `--proxy-port N` | — | wired | Routes YouTube/Google calls through `socks5://127.0.0.1:N` (e.g. `9150` for Tor); wins over config and the system proxy |
 | `--no-lyrics` | off | wired | Skips synced-lyrics (`.lrc`) fetching for YouTube Music downloads; overrides `ytmusic_download_lyrics` |
 | `--log-level LEVEL` | `INFO` | wired | `DEBUG`–`CRITICAL` |
@@ -37,7 +37,7 @@ uv run main.py [flags]         # or: make run
 
 **Flow:**
 
-1. **Mode selection** (curses): YouTube Music / Yandex Music / Buildin AI / Telegram / Google Drive / YouTube Channel. `q`/`Esc` exits.
+1. **Mode selection** (curses): YouTube Music / Yandex Music / Buildin AI / Telegram / Google Drive / YouTube Channel / Bilibili Channel. `q`/`Esc` exits.
 2. Inside a mode (curses sub-menu): navigate, select a command. `q`/`Esc` returns to mode selection.
 3. After a command completes, `_pause()` prints `Press Enter to continue...` and waits — results stay on screen.
 4. `Ctrl+C` quits gracefully; unexpected exceptions print a red `Error: ...` and return to the menu.
@@ -164,6 +164,38 @@ errors (429/5xx/rate limits) are retried with bounded backoff, including inside
 the resumable upload loop. Quota costs: upload 1600 units, metadata update 50,
 thumbnail set 50, playlist insert 50, reads 1 (default quota 10,000 units/day).
 
+## Bilibili Channel mode (biliup)
+
+Handler: `_dispatch_bilibili(idx)` (src/cli.py). Menu items in
+`CLI.BILIBILI_MENU`. The client is `BiliupClient` (src/biliup.py): login opens a browser
+confirmation link (TV-app auth/poll) implemented in Python, the external
+`biliup` CLI handles upload/edit/list/comments/reply/renew, and profile/video
+stats use public Bilibili web endpoints with the same cookie file. Requires the
+`biliup` binary in `PATH` (or `biliup.binary`); startup performs no subprocess
+or network call.
+
+| # | Action | Implementation | Side effects / notes |
+|---|--------|----------------|----------------------|
+| 1 | Log in (browser link) | `bilibili_channel_login` → `BiliupClient.login` | Opens the TV-app confirmation page in the desktop browser and polls until confirmed; writes a biliup-compatible `config/biliup_cookies.json` (mode 0600). `biliup login` remains a manual fallback for SMS/QR/password (Chinese prompts) |
+| 2 | Status | `bilibili_channel_status` → `status()` / `user_info()` / `user_stats()` | Local binary/cookie state, UID, defaults; then profile name/mid from `/x/web-interface/nav` and followers/following from `/x/relation/stat` |
+| 3 | Upload video | `bilibili_channel_upload_video` → `upload_video()` | Prompts file/title/description/tags/tid/copyright/source/no_reprint/cover (optional metadata sidecar as defaults); confirms; runs `biliup upload` with live progress; Telegram notification on success |
+| 4 | Update video | `bilibili_channel_update_video` → `update_video()` | Blank = keep; runs `biliup edit <BV…>` with only supplied fields |
+| 5 | List channel videos | `bilibili_channel_list_videos` → `list_videos()` | Runs `biliup list`; prints BV id, review state and title |
+| 6 | Recent video stats | `bilibili_channel_recent_stats` → `recent_video_stats()` | Prompts count (default 5); fetches `/x/web-interface/view` for newest videos (0.5 s apart); prints views/likes/coins/favorites/replies/danmaku |
+| 7 | Video details / stats | `bilibili_channel_video_details` → `video_info()` | Shows title/owner/duration/description/URL and view/like/coin/favorite/reply/danmaku/share stats |
+| 8 | Comments & reply | `bilibili_channel_comments_reply` → `comments()` / `reply(..., execute=True)` | Lists comments with rpid/uname; asks for comment number + reply text; requires `[y/N]` confirmation; calls `biliup reply --execute`; sleeps `biliup.reply_delay_seconds` (default 6 s) between consecutive replies; Telegram notification per reply |
+| 9 | Renew login (biliup) | `bilibili_channel_renew` → `renew()` | Runs `biliup renew` to refresh cookies |
+| 10 | Log out (delete cookies) | `bilibili_channel_logout` → `logout()` | Deletes the local `config/biliup_cookies.json` after confirmation (no server-side revoke) |
+
+Items 3–9 call `bilibili_channel_ensure_login` and start the browser-link login
+when the cookie file is missing. Upload limits: title ≤80 chars, description ≤250,
+tags total ≤200; `copyright=2` requires a source. Stats endpoint errors are
+mapped with hints (`-101` login expired, `-352`/`-412` risk control, `-509`
+rate limit) and transient HTTP errors retry with bounded backoff. `biliup.proxy`
+uses the same proxy rules as `ytmusic.proxy`; `--no-proxy` / `--proxy-port N`
+also apply. Keep comment replies human-confirmed and infrequent; use a stable
+IP and pauses to avoid anti-spam filters.
+
 ## Direct file outputs
 
 All paths are relative to the repository root (see `src/paths.py`).
@@ -183,6 +215,7 @@ All paths are relative to the repository root (see `src/paths.py`).
 | Buildin 7 | `data/playlists_map.yaml`, `data/yamusic.yaml` (+ `.bak` copies) |
 | Google Drive 1 | `config/config.yaml` (`google_drive_token` block) |
 | YouTube Channel 1 | `config/config.yaml` (`youtube_token` block) |
+| Bilibili Channel 1 | `config/biliup_cookies.json` (biliup session cookies, mode 0600, gitignored) |
 | Google Drive 5 | Files/folders in the configured Google Drive folder (remote) |
 | every run | `logs/music_api_<timestamp>.log` |
 

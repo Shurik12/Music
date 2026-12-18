@@ -16,6 +16,7 @@ from src import (
     TelegramUserClient,
     GoogleDriveClient,
     YouTubeChannelClient,
+    BiliupClient,
     CLI
 )
 from src.buildin import DEFAULT_MCP_URL
@@ -36,7 +37,8 @@ def _resolve_proxy(section: Dict, args, key: str = "ytmusic") -> Optional[str]:
     explicitly, or `false`/empty to force a direct connection (useful when a
     transparent DPI-bypass such as zapret is in use and the system proxy should
     be ignored). `None` means a direct connection. Used for `ytmusic`,
-    `google_drive` and `youtube`; Yandex Music always connects directly.
+    `google_drive`, `youtube` and `biliup`; Yandex Music always connects
+    directly.
     """
     if args.no_proxy:
         return None
@@ -195,10 +197,33 @@ def main() -> None:
              else "not configured"),
         )
 
+        # Bilibili channel via the external biliup CLI + cookie file. Lazy:
+        # no subprocess/network calls until a Bilibili Channel action runs.
+        biliup_config = config.get("biliup") or {}
+        if not isinstance(biliup_config, dict):
+            raise ValueError("config 'biliup' section must be a mapping")
+        biliup_proxy = _resolve_proxy(biliup_config, args, "biliup")
+        logger.info(
+            "Bilibili (biliup) proxy: %s",
+            biliup_proxy or "none (direct connection)",
+        )
+        biliup_client = BiliupClient(
+            biliup_config,
+            config_path=paths.resolve_config(args.config),
+            proxy=biliup_proxy,
+        )
+        logger.info(
+            "Bilibili (biliup): %s",
+            "authorized" if biliup_client.is_authorized() else
+            ("biliup found, login required" if biliup_client.configured
+             else "biliup not found / not configured"),
+        )
+
         # Start CLI interface
         cli = CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user,
                   google_drive=google_drive,
-                  youtube_channel=youtube_channel)
+                  youtube_channel=youtube_channel,
+                  bilibili_channel=biliup_client)
         cli.run()
         
         logger.info("Transfer completed successfully")

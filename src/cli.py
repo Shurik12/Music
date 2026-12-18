@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -11,6 +12,7 @@ from .buildin import BuildinClient, BuildinError
 from .buildin_maps import MapSyncError, export_maps, import_maps, write_imported_maps
 from .googledrive import FOLDER_MIME, GoogleDriveClient, GoogleDriveError
 from .youtube import YouTubeChannelClient, YouTubeChannelError
+from .biliup import BiliupClient, BiliupError
 from .telegram import TelegramClient, TelegramError
 from .telegram_user import TelegramUserClient
 from .telegram_commands import create_handler
@@ -77,12 +79,25 @@ class CLI:
         "List channel videos",
         "Log out",
     ]
+    BILIBILI_MENU = [
+        "Log in (browser link)",
+        "Status",
+        "Upload video",
+        "Update video",
+        "List channel videos",
+        "Recent video stats",
+        "Video details / stats",
+        "Comments & reply",
+        "Renew login (biliup)",
+        "Log out (delete cookies)",
+    ]
     def __init__(self, yamusic: YaMusicHandle, ytmusic: YTMusicClient,
                  buildin: BuildinClient, args,
                  telegram: Optional[TelegramClient] = None,
                  telegram_user: Optional[TelegramUserClient] = None,
                  google_drive: Optional[GoogleDriveClient] = None,
-                 youtube_channel: Optional[YouTubeChannelClient] = None) -> None:
+                 youtube_channel: Optional[YouTubeChannelClient] = None,
+                 bilibili_channel: Optional[BiliupClient] = None) -> None:
         self.yamusic = yamusic
         self.ytmusic = ytmusic
         self.buildin = buildin
@@ -91,8 +106,9 @@ class CLI:
         self.telegram_user = telegram_user
         self.google_drive = google_drive
         self.youtube_channel = youtube_channel
+        self.bilibili_channel = bilibili_channel
         self.running = True
-        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram', 'gdrive' or 'youtube_channel'
+        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram', 'gdrive', 'youtube_channel' or 'bilibili_channel'
 
     @staticmethod
     def _select(title: str, items: list[str],
@@ -1224,6 +1240,566 @@ class CLI:
         yt.logout()
         print(color.green("YouTube token revoked and cleared from config."))
 
+    # ------------------------------------------------------------------ Bilibili Channel (biliup)
+    def _need_bilibili_channel(self) -> Optional[BiliupClient]:
+        """Return the biliup client, or None with a message."""
+        if self.bilibili_channel is None:
+            print(color.red(
+                "Bilibili Channel is not available (not initialized)."
+            ))
+            return None
+        return self.bilibili_channel
+
+    def bilibili_channel_ensure_login(self) -> bool:
+        """Log in on demand before running a command that needs Bilibili auth."""
+        bili = self._need_bilibili_channel()
+        if bili is None:
+            return False
+        if not bili.configured:
+            print(color.red(
+                "biliup CLI not found — install it from "
+                "https://github.com/biliup/biliup/releases (or "
+                "`npm i -g @biliup/cli`) or set `biliup.binary` in "
+                "config/config.yaml"
+            ))
+            return False
+        if bili.is_authorized():
+            return True
+        print(color.yellow(
+            "Bilibili channel authorization is required for this command."
+        ))
+        return self.bilibili_channel_login()
+
+    def bilibili_channel_login(self) -> bool:
+        bili = self._need_bilibili_channel()
+        if bili is None:
+            return False
+        try:
+            info = bili.login(
+                on_status=lambda text: print(color.cyan(text))
+            )
+        except BiliupError as e:
+            print(color.red(f"Bilibili login failed: {e}"))
+            return False
+        except (OSError, ValueError) as e:
+            print(color.red(
+                f"Bilibili login failed: {type(e).__name__}: {e}"
+            ))
+            return False
+        suffix = f" (uid {info['uid']})" if info.get("uid") else ""
+        print(color.green(f"Logged in to Bilibili{suffix}."))
+        print(f"  Cookie file: {info.get('cookie_file')}")
+        return True
+
+    def bilibili_channel_status(self) -> None:
+        bili = self._need_bilibili_channel()
+        if bili is None:
+            return
+        info = bili.status()
+        print(color.cyan_bold("Bilibili Channel (biliup)"))
+        print(
+            "  biliup binary: "
+            + (color.green(info.get("binary") or "?")
+               if info.get("binary_found")
+               else color.red("not found "))
+        )
+        print(
+            "  Authorized: "
+            + (color.green("yes") if info["authorized"] else color.yellow("no"))
+        )
+        print(f"  Cookie file: {info['cookie_file']}")
+        if info.get("uid"):
+            print(f"  UID: {info['uid']}")
+        print(
+            f"  Defaults: tid={info['default_tid']}  "
+            f"copyright={info['default_copyright']}  submit={info['submit']}"
+        )
+        print(f"  Reply delay: {info['reply_delay_seconds']:g}s")
+        if info.get("proxy"):
+            print(f"  Proxy: {info['proxy']}")
+        if not info["authorized"]:
+            return
+        try:
+            user = bili.user_info()
+        except BiliupError as e:
+            print(color.yellow(f"  (could not query Bilibili profile: {e})"))
+            user = {}
+        if user:
+            print(f"  Account: {user.get('uname') or '?'}  (mid {user.get('mid', '?')})")
+        try:
+            stats = bili.user_stats()
+        except BiliupError as e:
+            print(color.yellow(f"  (could not query Bilibili stats: {e})"))
+            return
+        if stats:
+            print(
+                f"  Followers: {stats.get('follower', '?')}  "
+                f"Following: {stats.get('following', '?')}"
+            )
+
+    @staticmethod
+    def _load_video_metadata(local: Path) -> dict:
+        """Load optional sidecar metadata next to a video file."""
+        import yaml
+
+        candidates = (
+            local.with_suffix(local.suffix + ".yaml"),
+            local.with_suffix(local.suffix + ".yml"),
+            local.with_suffix(local.suffix + ".json"),
+            local.with_suffix(".yaml"),
+            local.with_suffix(".yml"),
+            local.with_suffix(".json"),
+        )
+        for candidate in candidates:
+            if not candidate.is_file():
+                continue
+            try:
+                data = yaml.safe_load(candidate.read_text(encoding="utf-8"))
+            except (OSError, ValueError, yaml.YAMLError) as e:
+                print(color.yellow(f"(ignoring unreadable metadata {candidate}: {e})"))
+                continue
+            if isinstance(data, dict):
+                return data
+        return {}
+
+    @staticmethod
+    def _metadata_tags(value) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (list, tuple)):
+            return ", ".join(str(v).strip() for v in value if str(v).strip())
+        return str(value)
+
+    def bilibili_channel_upload_video(self) -> None:
+        bili = self._need_bilibili_channel()
+        if bili is None or not self.bilibili_channel_ensure_login():
+            return
+        default_dir = str(self.ytmusic.download_dir)
+        raw = input(
+            color.bold(f"Local video file (path, or name inside {default_dir}): ")
+        ).strip()
+        if not raw:
+            print(color.yellow("No file given."))
+            return
+        candidate = paths.resolve(raw)
+        local = candidate
+        if not candidate.is_file() and not Path(raw).expanduser().is_absolute():
+            inside_downloads = paths.resolve(default_dir) / raw
+            if inside_downloads.is_file():
+                local = inside_downloads
+        if not local.is_file():
+            print(color.red(f"Not a file: {local}"))
+            return
+
+        meta = self._load_video_metadata(local)
+        if meta:
+            print(color.cyan(
+                f"  Loaded metadata sidecar for {local.name}; press Enter to accept defaults."
+            ))
+        default_title = str(meta.get("title") or local.stem)
+        title = input(color.bold(f"Title [{default_title}]: ")).strip() or default_title
+
+        default_desc = str(meta.get("description") or meta.get("desc") or "")
+        desc_prompt = "Description (max 250 chars"
+        if default_desc:
+            desc_prompt += f" [{default_desc}]"
+        desc_prompt += "): "
+        description = input(color.bold(desc_prompt)).strip() or default_desc
+
+        default_tags = self._metadata_tags(
+            meta.get("tags") if meta.get("tags") is not None else meta.get("tag")
+        )
+        tags_prompt = "Tags (comma-separated, required"
+        if default_tags:
+            tags_prompt += f" [{default_tags}]"
+        tags_prompt += "): "
+        tags_raw = input(color.bold(tags_prompt)).strip()
+        tags = self._parse_tags(tags_raw or default_tags)
+        if not tags:
+            print(color.yellow("At least one tag is required."))
+            return
+
+        default_tid = meta.get("tid") or bili.default_tid
+        tid_raw = input(
+            color.bold(f"Partition ID (tid) [{default_tid}]: ")
+        ).strip()
+        try:
+            tid = int(tid_raw) if tid_raw else int(default_tid)
+        except (TypeError, ValueError):
+            print(color.red("Partition ID must be an integer."))
+            return
+
+        try:
+            default_copyright = int(meta.get("copyright") or bili.default_copyright)
+        except (TypeError, ValueError):
+            print(color.red("Invalid metadata sidecar: copyright must be 1 or 2."))
+            return
+        if default_copyright not in (1, 2):
+            print(color.red("Invalid metadata sidecar: copyright must be 1 or 2."))
+            return
+        copyright_raw = input(
+            color.bold(
+                f"Copyright (1=original, 2=repost) [{default_copyright}]: "
+            )
+        ).strip()
+        try:
+            copyright = int(copyright_raw) if copyright_raw else default_copyright
+        except ValueError:
+            print(color.red("Copyright must be 1 or 2."))
+            return
+        if copyright not in (1, 2):
+            print(color.red("Copyright must be 1 or 2."))
+            return
+        source = ""
+        if copyright == 2:
+            source_default = str(meta.get("source") or "")
+            source_prompt = "Repost source"
+            if source_default:
+                source_prompt += f" [{source_default}]"
+            source_prompt += ": "
+            source = input(color.bold(source_prompt)).strip() or source_default
+            if not source:
+                print(color.yellow("Reposted videos require a source."))
+                return
+
+        try:
+            default_no_reprint = int(meta.get("no_reprint") or 0)
+        except (TypeError, ValueError):
+            print(color.red("Invalid metadata sidecar: no_reprint must be 0 or 1."))
+            return
+        if default_no_reprint not in (0, 1):
+            print(color.red("Invalid metadata sidecar: no_reprint must be 0 or 1."))
+            return
+        no_reprint_str = input(
+            color.bold(f"Disallow reprint? (1/0) [{default_no_reprint}]: ")
+        ).strip()
+        try:
+            no_reprint = int(no_reprint_str) if no_reprint_str else default_no_reprint
+        except ValueError:
+            print(color.red("no_reprint must be 0 or 1."))
+            return
+        if no_reprint not in (0, 1):
+            print(color.red("no_reprint must be 0 or 1."))
+            return
+
+        default_cover = str(meta.get("cover") or meta.get("thumbnail") or "")
+        cover_prompt = "Cover/thumbnail path (optional, jpg/png)"
+        if default_cover:
+            cover_prompt += f" [{default_cover}]"
+        cover_prompt += ": "
+        cover_raw = input(color.bold(cover_prompt)).strip() or default_cover
+        cover = None
+        if cover_raw:
+            cover_candidate = Path(cover_raw).expanduser()
+            if not cover_candidate.is_absolute():
+                sidecar_candidate = local.parent / cover_candidate
+                cover_candidate = (
+                    sidecar_candidate if sidecar_candidate.is_file()
+                    else paths.resolve(cover_raw)
+                )
+            cover = cover_candidate
+
+        if input(
+            f"Upload '{title}' from {local.name} to Bilibili? [y/N] "
+        ).strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        try:
+            result = bili.upload_video(
+                local,
+                title=title,
+                description=description,
+                tags=tags,
+                tid=tid,
+                cover=cover,
+                copyright=copyright,
+                source=source,
+                no_reprint=no_reprint,
+                submit=str(meta.get("submit") or "") or None,
+            )
+        except BiliupError as e:
+            print(color.red(f"Upload failed: {e}"))
+            return
+        print(color.green(f"biliup upload finished: '{result.get('title')}'"))
+        print(color.yellow("  Check Bilibili Channel → List channel videos for the new BV id."))
+        self._notify_telegram(
+            f"📺 Bilibili: uploaded '{result.get('title')}'"
+        )
+
+    def bilibili_channel_update_video(self) -> None:
+        bili = self._need_bilibili_channel()
+        if bili is None or not self.bilibili_channel_ensure_login():
+            return
+        video_id = input(color.bold("Video BV id / URL to update: ")).strip()
+        if not video_id:
+            print(color.yellow("No video id given."))
+            return
+        title = input(color.bold("New title (blank = keep): ")).strip()
+        description = input(color.bold("New description (blank = keep): ")).strip()
+        tags_raw = input(
+            color.bold("New tags (comma-separated, blank = keep): ")
+        ).strip()
+        tid_raw = input(
+            color.bold("New partition ID / tid (blank = keep): ")
+        ).strip()
+        tid = None
+        if tid_raw:
+            try:
+                tid = int(tid_raw)
+            except ValueError:
+                print(color.red("Partition ID must be an integer."))
+                return
+        cover_raw = input(
+            color.bold("New cover image path (blank = keep): ")
+        ).strip()
+        copyright_raw = input(
+            color.bold("New copyright (1/2, blank = keep): ")
+        ).strip()
+        copyright = None
+        if copyright_raw:
+            try:
+                copyright = int(copyright_raw)
+            except ValueError:
+                print(color.red("Copyright must be 1 or 2."))
+                return
+        source = input(color.bold("New source (blank = keep): ")).strip()
+        no_reprint_raw = input(
+            color.bold("New no_reprint (0/1, blank = keep): ")
+        ).strip()
+        no_reprint = None
+        if no_reprint_raw:
+            if no_reprint_raw not in ("0", "1"):
+                print(color.red("no_reprint must be 0 or 1."))
+                return
+            no_reprint = int(no_reprint_raw)
+        if not (title or description or tags_raw or tid is not None or cover_raw
+                or copyright is not None or source or no_reprint is not None):
+            print(color.yellow("Nothing to update."))
+            return
+        if input(
+            f"Apply changes to {video_id}? [y/N] "
+        ).strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        cover = None
+        if cover_raw:
+            cover = (
+                cover_raw
+                if cover_raw.startswith(("http://", "https://"))
+                else paths.resolve(cover_raw)
+            )
+        try:
+            result = bili.update_video(
+                video_id,
+                title=title or None,
+                description=description or None,
+                tags=self._parse_tags(tags_raw) if tags_raw else None,
+                tid=tid,
+                cover=cover,
+                copyright=copyright,
+                source=source or None,
+                no_reprint=no_reprint,
+            )
+        except BiliupError as e:
+            print(color.red(f"Update failed: {e}"))
+            return
+        print(color.green(
+            f"Updated {result.get('video_id')} ({', '.join(result.get('changed') or [])})"
+        ))
+
+    def bilibili_channel_list_videos(self) -> None:
+        bili = self._need_bilibili_channel()
+        if bili is None or not self.bilibili_channel_ensure_login():
+            return
+        try:
+            videos = bili.list_videos()
+        except BiliupError as e:
+            print(color.red(f"Listing failed: {e}"))
+            return
+        if not videos:
+            print(color.yellow("No videos on the channel."))
+            return
+        print(color.cyan(f"  {len(videos)} video(s):"))
+        for video in videos:
+            print(
+                f"  {color.bold(video.get('video_id') or '?')}  "
+                f"{video.get('state_desc') or ''}  {video.get('title') or ''}"
+            )
+
+    def bilibili_channel_recent_stats(self) -> None:
+        bili = self._need_bilibili_channel()
+        if bili is None or not self.bilibili_channel_ensure_login():
+            return
+        raw = input(color.bold("How many recent videos? [5]: ")).strip()
+        try:
+            limit = int(raw) if raw else 5
+        except ValueError:
+            print(color.red("Count must be an integer."))
+            return
+        try:
+            rows = bili.recent_video_stats(limit)
+        except BiliupError as e:
+            print(color.red(f"Stats failed: {e}"))
+            return
+        if not rows:
+            print(color.yellow("No videos found."))
+            return
+        for row in rows:
+            print(color.cyan_bold(
+                f"{row.get('video_id')}  {row.get('title') or '?'}"
+            ))
+            if row.get("error"):
+                print(color.yellow(f"  stats unavailable: {row['error']}"))
+                continue
+            stat = row.get("stat") or {}
+            print(
+                f"  views={stat.get('view', '?')}  likes={stat.get('like', '?')}  "
+                f"coins={stat.get('coin', '?')}  favorites={stat.get('favorite', '?')}  "
+                f"replies={stat.get('reply', '?')}  danmaku={stat.get('danmaku', '?')}"
+            )
+            if row.get("published_at"):
+                print(f"  published: {row['published_at']}")
+
+    def bilibili_channel_video_details(self) -> None:
+        bili = self._need_bilibili_channel()
+        if bili is None or not self.bilibili_channel_ensure_login():
+            return
+        video_id = input(color.bold("Video BV id / URL: ")).strip()
+        if not video_id:
+            print(color.yellow("No video id given."))
+            return
+        try:
+            info = bili.video_info(video_id)
+        except BiliupError as e:
+            print(color.red(f"Details failed: {e}"))
+            return
+        stat = info.get("stat") if isinstance(info.get("stat"), dict) else {}
+        owner = info.get("owner") if isinstance(info.get("owner"), dict) else {}
+        print(color.cyan_bold(f"Video {info.get('bvid') or video_id}"))
+        print(f"  Title: {info.get('title') or '?'}")
+        print(f"  Owner: {owner.get('name') or '?'}  (mid {owner.get('mid', '?')})")
+        print(f"  Duration: {info.get('duration', '?')}s")
+        if info.get("desc"):
+            print(f"  Description: {info['desc']}")
+        print(f"  URL: https://www.bilibili.com/video/{info.get('bvid') or video_id}")
+        print(
+            f"  Views: {stat.get('view', '?')}  Likes: {stat.get('like', '?')}  "
+            f"Coins: {stat.get('coin', '?')}  Favorites: {stat.get('favorite', '?')}  "
+            f"Replies: {stat.get('reply', '?')}  Danmaku: {stat.get('danmaku', '?')}  "
+            f"Shares: {stat.get('share', '?')}"
+        )
+
+    def bilibili_channel_comments_reply(self) -> None:
+        bili = self._need_bilibili_channel()
+        if bili is None or not self.bilibili_channel_ensure_login():
+            return
+        video_id = input(color.bold("Video BV id / URL: ")).strip()
+        if not video_id:
+            print(color.yellow("No video id given."))
+            return
+        sort_raw = input(color.bold("Sort (0=time, 2=hot) [0]: ")).strip()
+        page_raw = input(color.bold("Page [1]: ")).strip()
+        size_raw = input(color.bold("Page size [20]: ")).strip()
+        try:
+            sort = int(sort_raw) if sort_raw else 0
+            page = int(page_raw) if page_raw else 1
+            page_size = int(size_raw) if size_raw else 20
+        except ValueError:
+            print(color.red("Sort/page/size must be integers."))
+            return
+        try:
+            comments = bili.comments(
+                video_id, sort=sort, page=page, page_size=page_size
+            )
+        except BiliupError as e:
+            print(color.red(f"Fetching comments failed: {e}"))
+            return
+        if not comments:
+            print(color.yellow("No comments on this page."))
+            return
+        print(color.cyan(f"  {len(comments)} comment(s):"))
+        for index, comment in enumerate(comments, start=1):
+            preview = " ".join((comment.get("message") or "").split())
+            if len(preview) > 120:
+                preview = preview[:117] + "..."
+            print(
+                f"  {index:>2}. rpid={comment.get('rpid')}  "
+                f"{color.bold(comment.get('uname') or '?')}: {preview}"
+            )
+
+        replied = 0
+        while True:
+            choice = input(
+                color.bold("Reply to comment # (blank to finish): ")
+            ).strip()
+            if not choice:
+                break
+            try:
+                idx = int(choice)
+                comment = comments[idx - 1]
+            except (ValueError, IndexError):
+                print(color.red("Invalid comment number."))
+                continue
+            print(color.cyan(
+                f"  {comment.get('uname')} (rpid {comment.get('rpid')}): "
+                f"{comment.get('message')}"
+            ))
+            text = input(color.bold("Reply text (blank to cancel): ")).strip()
+            if not text:
+                print("Cancelled.")
+                continue
+            if input(
+                f"Send this reply to {comment.get('uname')}? [y/N] "
+            ).strip().lower() not in ("y", "yes"):
+                print("Cancelled.")
+                continue
+            if replied > 0 and bili.reply_delay > 0:
+                print(color.yellow(
+                    f"Waiting {bili.reply_delay:g}s between replies…"
+                ))
+                time.sleep(bili.reply_delay)
+            try:
+                output = bili.reply(
+                    video_id, int(comment["rpid"]), text, execute=True
+                )
+            except BiliupError as e:
+                print(color.red(f"Reply failed: {e}"))
+                continue
+            replied += 1
+            print(color.green(f"Reply sent to rpid {comment['rpid']}."))
+            if output:
+                print(output[:500])
+            self._notify_telegram(
+                f"💬 Bilibili: replied to {comment.get('uname')} on {video_id}"
+            )
+
+    def bilibili_channel_renew(self) -> None:
+        bili = self._need_bilibili_channel()
+        if bili is None or not self.bilibili_channel_ensure_login():
+            return
+        try:
+            bili.renew()
+        except BiliupError as e:
+            print(color.red(f"Renew failed: {e}"))
+            return
+        print(color.green("Bilibili login cookies refreshed."))
+
+    def bilibili_channel_logout(self) -> None:
+        bili = self._need_bilibili_channel()
+        if bili is None:
+            return
+        if input("Delete the local biliup cookie file? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        try:
+            bili.logout()
+        except BiliupError as e:
+            print(color.red(f"Logout failed: {e}"))
+            return
+        print(color.green("Bilibili cookies deleted locally."))
+
     def run(self) -> None:
         """Main CLI loop"""
         print(color.cyan_bold("  Music Library CLI"))
@@ -1234,14 +1810,15 @@ class CLI:
                 if self.mode is None:
                     idx = self._select("Select API Mode",
                                        ["YouTube Music", "Yandex Music", "Buildin AI",
-                                        "Telegram", "Google Drive", "YouTube Channel"],
+                                        "Telegram", "Google Drive", "YouTube Channel",
+                                        "Bilibili Channel"],
                                        back_label="Exit")
                     if idx == -1:
                         print("\n" + color.cyan("Goodbye!"))
                         self.running = False
                         break
                     self.mode = ['ytmusic', 'yamusic', 'buildin', 'telegram',
-                                 'gdrive', 'youtube_channel'][idx]
+                                 'gdrive', 'youtube_channel', 'bilibili_channel'][idx]
 
                 # YouTube Music mode
                 elif self.mode == 'ytmusic':
@@ -1293,6 +1870,16 @@ class CLI:
                         self.mode = None
                         continue
                     self._dispatch_youtube_channel(idx)
+
+                # Bilibili Channel mode
+                elif self.mode == 'bilibili_channel':
+                    idx = self._select("Bilibili Channel",
+                                       self.BILIBILI_MENU,
+                                       back_label="Back")
+                    if idx == -1:
+                        self.mode = None
+                        continue
+                    self._dispatch_bilibili(idx)
 
             except KeyboardInterrupt:
                 print("\n\n" + color.cyan("Goodbye!"))
@@ -1396,6 +1983,23 @@ class CLI:
             self.youtube_channel_add_to_playlist,
             self.youtube_channel_list_videos,
             self.youtube_channel_logout,
+        ]
+        cmds[idx]()
+        self._pause()
+
+    def _dispatch_bilibili(self, idx: int) -> None:
+        assert 0 <= idx < len(self.BILIBILI_MENU), f"Invalid Bilibili menu index: {idx}"
+        cmds = [
+            self.bilibili_channel_login,
+            self.bilibili_channel_status,
+            self.bilibili_channel_upload_video,
+            self.bilibili_channel_update_video,
+            self.bilibili_channel_list_videos,
+            self.bilibili_channel_recent_stats,
+            self.bilibili_channel_video_details,
+            self.bilibili_channel_comments_reply,
+            self.bilibili_channel_renew,
+            self.bilibili_channel_logout,
         ]
         cmds[idx]()
         self._pause()

@@ -109,3 +109,19 @@ ytmusic_download_lyrics: true
 #     # credentials_file: config/google_drive_credentials.json  # instead of id/secret
 #     # proxy: system        # URL | system | false; absent = auto (system proxy)
 
+# Optional: Bilibili channel management via the external `biliup` CLI
+# (https://github.com/biliup/biliup). Install biliup first, then log in once
+# from the Bilibili menu (browser-link login; `biliup login` is the fallback) — the cookie file is shared
+# by uploads, comments/replies and the stats web requests. Cookie files are
+# sensitive and gitignored (config/biliup_cookies.json). Proxy follows the
+# same rules as `ytmusic.proxy` (also passed to biliup with `-p`).
+#   biliup:
+#     binary: biliup          # command name or absolute path
+#     cookies: config/biliup_cookies.json
+#     default_tid: 21         # partition id used when uploading
+#     default_copyright: 1    # 1 = original, 2 = repost
+#     submit: app             # biliup upload submit interface: app | web
+#     reply_delay_seconds: 6  # pause between consecutive comment replies
+#     # timeout: 30           # timeout for small stats web requests
+#     # proxy: system         # URL | system | false; absent = auto (system proxy)
+

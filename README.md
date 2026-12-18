@@ -14,6 +14,7 @@ It can:
 - Optional **Buildin.ai** integration over MCP (OAuth login, generic tool browser) as a foundation for music ↔ Buildin workflows.
 - Optional **Google Drive** backup (OAuth login, list files, upload files or a whole downloads folder).
 - Optional **YouTube channel** tools via YouTube Data API v3 (upload videos, metadata/thumbnails, channel playlists), reusing the Google Drive OAuth client.
+- Optional **Bilibili channel** tools via the external [biliup](https://github.com/biliup/biliup) CLI + cookie session: upload/edit videos, list videos, view stats, read and reply to comments (human-in-the-loop).
 - Optional **Telegram bot** (Bot API): push notifications after sync/downloads and run commands (`/transfer`, `/download`, …) from a chat.
 
 ## Requirements
@@ -29,6 +30,7 @@ It can:
   - YouTube Music browser auth (`ytmusic.auth` in `config/config.yaml`; legacy `config/browser.json` is still accepted)
   - Google Drive OAuth client id/secret (optional; `google_drive` in `config/config.yaml`)
   - YouTube Data API v3 (optional; reuses `google_drive` OAuth client, token in `youtube_token`)
+  - Bilibili via biliup (optional; install the `biliup` CLI, log in once to create `config/biliup_cookies.json`)
 
 Dependencies are managed with [uv](https://docs.astral.sh/uv/) — declared in `pyproject.toml`, pinned in `uv.lock`:
 
@@ -310,13 +312,62 @@ units (~6 uploads/day); projects that have not passed the YouTube API audit can
 publish uploads only after switching visibility manually, so `private` is the
 safe default.
 
+### Bilibili Channel via biliup (optional)
+
+The Bilibili integration is built around the external
+[**biliup**](https://github.com/biliup/biliup) CLI (`upload`, `edit`, `list`,
+`comments`, `reply`, `renew`) plus lightweight public Bilibili web endpoints for
+profile and video statistics. It uses your normal Bilibili account — no Open
+Platform developer application is needed. The old
+`Nemo2011/bilibili-api` Python package has been permanently shut down, so the
+integration does not depend on it.
+
+1. Install `biliup` (Linux x86_64): download `biliupR-v*-x86_64-linux.tar.xz`
+   from https://github.com/biliup/biliup/releases/latest, extract it and put
+   `biliup` in `PATH` (for example `~/.local/bin`). Alternative:
+   `npm i -g @biliup/cli`. Verify with `biliup --help`.
+2. Optional settings in `config/config.yaml`:
+
+   ```yaml
+   biliup:
+     binary: biliup          # command name or absolute path
+     cookies: config/biliup_cookies.json
+     default_tid: 21         # partition id used when uploading
+     default_copyright: 1    # 1 = original, 2 = repost
+     submit: app             # biliup upload submit interface: app | web
+     reply_delay_seconds: 6  # pause between consecutive comment replies
+     # proxy: system         # same rules as ytmusic.proxy
+   ```
+
+3. Choose mode **7 (Bilibili Channel)** and run **1 (Log in)**. It opens the
+   Bilibili TV-app confirmation page in your desktop browser; confirm the
+   login there using your existing browser session. This uses the same
+   Bilibili TV-app flow as `biliup` and writes a biliup-compatible
+   `config/biliup_cookies.json` (mode `0600`, gitignored). The same cookie file
+   is shared by uploads, comment fetch/reply and stats requests. Run
+   **9 (Renew login)** if the session expires. For SMS/QR login you can still
+   run `biliup login` manually (Chinese prompts).
+
+Notes: upload supports an optional metadata sidecar next to the video
+(`<video>.yaml` / `<video>.json`, e.g. `clip.mp4.yaml` or `clip.yaml`) with
+fields `title`, `description`/`desc`, `tags`/`tag`, `tid`, `cover`, `copyright`,
+`source`, `no_reprint`, `submit`; pressing Enter accepts the prefilled values.
+Video limits remain Bilibili's (title ≤80 chars, description ≤250, tags ≤200).
+The stats and comment-reply paths are unofficial web/API calls using your
+own session cookies — use them slowly, from a stable IP, and keep replies
+human-confirmed. Note that Bilibili's normal web login itself may still ask for
+phone/SMS verification if there is no existing browser session; importing
+`SESSDATA`/`bili_jct` from a logged-in browser is the phone-free path. If an
+upload asks for a web captcha, finish that upload in the browser and use the
+scripts for stats/comments instead.
+
 ## Usage
 
 ```bash
 uv run main.py             # or: make run
 ```
 
-The tool is an interactive menu. Pick an API mode (YouTube Music, Yandex Music, Buildin AI, Telegram, Google Drive or YouTube Channel), then issue commands.
+The tool is an interactive menu. Pick an API mode (YouTube Music, Yandex Music, Buildin AI, Telegram, Google Drive, YouTube Channel or Bilibili Channel), then issue commands.
 
 ### YouTube Music mode
 
@@ -433,12 +484,34 @@ Requires the `youtube:` setup above (see [YouTube Channel (optional)](#youtube-c
 Items 3–9 start the login flow automatically when not authorized, and successful
 uploads send a Telegram notification when configured.
 
+### Bilibili Channel mode
+
+Requires the `biliup:` setup above (see [Bilibili Channel via biliup (optional)](#bilibili-channel-via-biliup-optional)).
+
+| # | Command | What it does |
+|---|---------|--------------|
+| 1 | Log in (browser link) | Opens the Bilibili TV-app confirmation page in the desktop browser; saves a biliup-compatible cookie file |
+| 2 | Status | Prints biliup binary/cookie state, profile name/UID, followers/following and defaults |
+| 3 | Upload video | Prompts for file/title/description/tags/partition/copyright/source/reprint flag/cover (with optional sidecar defaults), confirms, then runs `biliup upload` with live progress |
+| 4 | Update video | Edits title/description/tags/partition/cover/copyright/source/reprint flag via `biliup edit` (blank = keep) |
+| 5 | List channel videos | Lists your submissions from `biliup list` (BV id, state, title) |
+| 6 | Recent video stats | Fetches view/like/coin/favorite/reply/danmaku stats for the newest N videos |
+| 7 | Video details / stats | Shows details and statistics for one BV id or URL |
+| 8 | Comments & reply | Lists comments for a video, lets you pick one by number, type a reply, confirm, send via `biliup reply --execute`, with a configurable delay between replies |
+| 9 | Renew login (biliup) | Runs `biliup renew` to refresh cookies |
+| 10 | Log out (delete cookies) | Deletes the local cookie file after confirmation |
+
+Items 3–9 start the login flow automatically when not authorized; successful
+uploads and replies send a Telegram notification when configured. Replies are
+always human-confirmed (never automatic), and consecutive replies pause for
+`biliup.reply_delay_seconds` (default 6s).
+
 ### CLI flags
 
 ```
 --config PATH      Config file (default: config/config.yaml)
 --output NAME      Output JSON for transfer results (default: tracks.json, relative paths go to logs/)
---no-proxy         Connect directly, ignoring the system proxy and ytmusic/google_drive/youtube `proxy`
+--no-proxy         Connect directly, ignoring the system proxy and ytmusic/google_drive/youtube/biliup `proxy`
 --proxy-port N     Use socks5://127.0.0.1:N (e.g. 9150 for Tor); overrides config
 --no-lyrics        Do not save synced lyrics (.lrc) for YouTube Music downloads
 --log-level LEVEL  DEBUG|INFO|WARNING|ERROR|CRITICAL (default: INFO)
@@ -459,11 +532,13 @@ src/buildin.py          Buildin.ai MCP client (OAuth login, tool calls)
 src/buildin_maps.py     Playlist-map sync with a Buildin database
 src/googledrive.py      Google Drive client (OAuth login, list, upload)
 src/youtube.py          YouTube channel client (Data API v3 uploads/playlists)
+src/biliup.py           Bilibili channel client (biliup CLI wrapper + web stats API)
 src/paths.py            Project-wide path constants (anchored to the repo root)
 src/config.py           YAML config loader
 src/args.py             argparse definitions
 src/logger.py           File-only logging setup
-config/config.yaml      Yandex token + Telegram/Buildin/Google Drive/YouTube credentials (gitignored)
+config/config.yaml      Yandex token + Telegram/Buildin/Google Drive/YouTube/Bilibili settings (gitignored)
+config/biliup_cookies.json  biliup login session cookies (gitignored, mode 0600)
 config/ex_config.yaml   Example config template
 config/browser.json     Legacy YouTube auth (optional, gitignored)
 config/buildin_music.json   Cached Buildin page/database IDs (gitignored)
@@ -518,6 +593,7 @@ All paths are anchored to the repository root, so the CLI can be launched from a
 ## Security notes
 
 - `config/config.yaml` holds the live Yandex token, Telegram credentials, Buildin OAuth tokens and the Google OAuth client secret + tokens (`google_drive_token` and `youtube_token`; one OAuth client secret can be reused by both); it is gitignored and written with mode `0600` — never commit or paste it.
+- `config/biliup_cookies.json` is a Bilibili login session equivalent to your account credentials (`SESSDATA`/`bili_jct` etc.). It is gitignored and written with mode `0600` by the browser-link login (or `biliup login`) — never commit, paste or log its contents. Log out / re-run login if it leaks.
 - Google OAuth client JSON files (`google_drive.credentials_file` / `youtube.credentials_file`) contain the client secret. Keep them outside the repo or under `config/` with a `*credentials*.json` / `*oauth*.json` name — those patterns are gitignored.
 - YouTube auth cookies now live in `config/config.yaml` (`ytmusic.auth`), which is gitignored and mode `0600`. The legacy `config/browser.json` (if present) is still honoured as a fallback and stays gitignored. Do not paste their contents anywhere. Re-export procedure: README → *Re-exporting YouTube auth* — use DevTools **Copy as fetch (Node.js)**, not plain *Copy as fetch* (which drops the `Cookie` header).
 - `config/buildin_music.json` only contains Buildin page/database IDs (no secrets) but is gitignored because it is local state.

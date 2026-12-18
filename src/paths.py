@@ -35,6 +35,7 @@ BUILDIN_STATE_FILE = CONFIG_DIR / "buildin_music.json"
 TELEGRAM_STATE_FILE = CONFIG_DIR / "telegram.json"
 TELEGRAM_SESSION_FILE = CONFIG_DIR / "telegram_mtproto.session"
 TELEGRAM_USER_SESSION_FILE = CONFIG_DIR / "telegram_user.session"
+BILIUP_COOKIE_FILE = CONFIG_DIR / "biliup_cookies.json"
 PLAYLISTS_MAP_FILE = DATA_DIR / "playlists_map.yaml"
 YAMUSIC_MAP_FILE = DATA_DIR / "yamusic.yaml"
 

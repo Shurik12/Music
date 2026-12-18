@@ -14,6 +14,7 @@ main.py
   ├── BuildinClient   (src/buildin.py)  ──►  Buildin MCP (OAuth 2.1 + Streamable HTTP)
   ├── GoogleDriveClient (src/googledrive.py) ──► Google Drive API (OAuth 2.0, Drive v3)
   ├── YouTubeChannelClient (src/youtube.py) ──► YouTube Data API v3 (OAuth 2.0, channel uploads/playlists)
+  ├── BiliupClient (src/biliup.py) ──► biliup CLI (login/upload/edit/list/comments/reply) + Bilibili web stats API
   ├── TelegramClient  (src/telegram.py) ──►  Telegram Bot API (requests) / MTProto proxy (Telethon)
   │
   └── CLI             (src/cli.py)      curses menu loop, dispatches to all clients
@@ -36,6 +37,7 @@ All runtime paths live in `src/paths.py` and are anchored to `PROJECT_ROOT` (the
 | `BROWSER_AUTH_FILE` | `config/browser.json` |
 | `BUILDIN_STATE_FILE` | `config/buildin_music.json` |
 | `TELEGRAM_STATE_FILE` | `config/telegram.json` |
+| `BILIUP_COOKIE_FILE` | `config/biliup_cookies.json` |
 | `PLAYLISTS_MAP_FILE` | `data/playlists_map.yaml` |
 | `YAMUSIC_MAP_FILE` | `data/yamusic.yaml` |
 
@@ -54,7 +56,8 @@ All runtime paths live in `src/paths.py` and are anchored to `PROJECT_ROOT` (the
 9. `TelegramClient(telegram_config)` (src/telegram.py) is built from the optional `telegram:` config section; performs **no network access** until a Telegram command is used. When unconfigured (no `telegram.token`) it is inert. `TelegramUserClient(telegram_config)` (src/telegram_user.py) is built alongside it for the user-account session (Saved Messages); it is equally lazy and does not connect at startup.
 10. `GoogleDriveClient(google_drive_config, config_path=..., proxy=...)` (src/googledrive.py) reads the `google_drive:` section and the managed `google_drive_token:` block, with the proxy resolved by `_resolve_proxy` like YouTube; **no network access** and no Google-library import until a Drive command is used. Unconfigured → the Drive menu reports it.
 11. `YouTubeChannelClient(youtube_config, config_path=..., proxy=..., fallback_config=google_drive_config)` (src/youtube.py) reads the optional `youtube:` section and managed `youtube_token:` block; it falls back to `google_drive` client credentials and performs **no network access** / Google-library import until a YouTube Channel command runs.
-12. `CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user, google_drive=..., youtube_channel=...)` (src/cli.py) — blocking interactive loop; `KeyboardInterrupt` exits cleanly.
+12. `BiliupClient(biliup_config, config_path=..., proxy=...)` (src/biliup.py) reads the optional `biliup:` section and the biliup cookie file path, with the proxy resolved by `_resolve_proxy` like YouTube; **no subprocess or network calls** until a Bilibili Channel command runs.
+13. `CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user, google_drive=..., youtube_channel=..., bilibili_channel=...)` (src/cli.py) — blocking interactive loop; `KeyboardInterrupt` exits cleanly.
 
 Any exception in startup is caught in `main.py:83`, logged with traceback, exit code 1.
 
@@ -110,11 +113,11 @@ Wraps `ytmusicapi.YTMusic` plus yt-dlp. **No import-time side effects.** The dow
 
 ### src/cli.py — `CLI`
 
-Interactive curses menu loop. `self.mode` is `None` / `'ytmusic'` / `'yamusic'` / `'buildin'` / `'telegram'` / `'gdrive'` / `'youtube_channel'`.
+Interactive curses menu loop. `self.mode` is `None` / `'ytmusic'` / `'yamusic'` / `'buildin'` / `'telegram'` / `'gdrive'` / `'youtube_channel'` / `'bilibili_channel'`.
 
 - **`_select(title, items, back_label)`** — full-screen curses menu (`curses.wrapper`): ↑/↓ or j/k navigate, Enter selects, q/esc goes back or quits, 1-N quick-pick. Returns the 0-based index or `-1` for back/quit. Color pairs: cyan title, white rules, green reverse-video selection, yellow footer.
 - **`YT_MENU` / `YA_MENU` / `BUILDIN_MENU` / `TELEGRAM_MENU` / `GOOGLE_DRIVE_MENU` / `YOUTUBE_CHANNEL_MENU`** — class-level label lists; selection index maps directly to the action.
-- **`_dispatch_yt(idx)` / `_dispatch_ya(idx)` / `_dispatch_buildin(idx)` / `_dispatch_telegram(idx)` / `_dispatch_google_drive(idx)` / `_dispatch_youtube_channel(idx)`** — index → callable, run, then `_pause()`.
+- **`_dispatch_yt(idx)` / `_dispatch_ya(idx)` / `_dispatch_buildin(idx)` / `_dispatch_telegram(idx)` / `_dispatch_google_drive(idx)` / `_dispatch_youtube_channel(idx)` / `_dispatch_bilibili(idx)`** — index → callable, run, then `_pause()`.
 - **`_pause()`** — `input("Press Enter to continue...")` so results stay on screen before the next menu appears.
 - `move_tracks()` implements the transfer flow and JSON report; Buildin helpers (login/status/tools/call/logout/export/import) are thin wrappers around `BuildinClient` + `src/buildin_maps.py`; Google Drive helpers (`google_drive_*`) wrap `GoogleDriveClient` and start login on demand, and uploads push a Telegram notification when configured.
 
@@ -261,6 +264,44 @@ post-upload thumbnail/playlist errors are returned as `thumbnail_error` /
 `playlist_error` instead of failing the already-completed upload. Quota note:
 default 10,000 units/day; one upload costs 1600.
 
+### src/biliup.py — `BiliupClient`
+
+Bilibili channel management for a personal account: wraps the external
+`biliup` CLI (`https://github.com/biliup/biliup`, v1.3.x) and adds lightweight
+stats calls against the public Bilibili web endpoints. Lazy: no subprocess or
+network calls at import or construction. Login is implemented in Python as an
+English browser-link flow (Bilibili TV-app `qrcode/auth_code` + `qrcode/poll`
+endpoints, signed with the BiliTV app key; opens the h5 confirmation page with
+`webbrowser.open`) and writes a biliup-compatible `LoginInfo` cookie file (`biliup.cookies`, default
+`config/biliup_cookies.json`, gitignored, mode 0600); upstream `biliup login`
+prompts are Chinese and remain only as a manual fallback for other login
+methods. All biliup commands receive the global `-p <proxy>`
+(when resolved) and `-u <cookie file>` flags before the subcommand and run
+with cwd anchored to the project root.
+
+| Method | Purpose |
+|--------|---------|
+| `configured` / `binary_found` / `is_authorized()` / `status()` | Local state only: biliup binary discovery, cookie file + `SESSDATA` presence, UID from `token_info.mid`, defaults |
+| `login()` / `login_with_browser_link()` / `renew()` / `logout()` | Browser-link login (`webbrowser.open` the TV-app h5 auth page and poll); writes biliup `LoginInfo` JSON with mode 0600. `biliup renew`, delete local cookie file |
+| `upload_video(path, title, description, tags, tid, cover, copyright, source, no_reprint, submit)` | Validates metadata, runs `biliup upload` with progress inherited from the CLI (app/web submit interface) |
+| `update_video(video_id, title, description, tags, tid, cover, copyright, source, no_reprint)` | Runs `biliup edit <BV…>` with only explicitly supplied fields |
+| `list_videos(from_page, max_pages, status)` | Runs `biliup list`, strips ANSI codes and parses `BV<TAB>title<TAB>state` rows |
+| `show_video(video_id)` | Runs `biliup show <BV…>` and parses its JSON output |
+| `comments(video_id, sort, page, page_size)` | Runs `biliup comments` and parses `rpid=… uname=…` blocks into `{rpid, uname, message}` |
+| `reply(video_id, rpid, message, execute)` | Runs `biliup reply` (dry-run by default; `--execute` only after CLI confirmation), forced `rpid`/message args, no shell interpolation |
+| `user_info()` / `user_stats()` | Cookie-authenticated `GET /x/web-interface/nav` and public `/x/relation/stat?vmid=<uid>` |
+| `video_info(video_id)` / `video_stats(video_id)` | Public `/x/web-interface/view?bvid=<BV…>` including `stat` (view/like/coin/favorite/reply/danmaku/share) |
+| `recent_video_stats(limit)` | `list_videos(max_pages=1)` then view stats for the newest N videos, 0.5 s apart; per-video failures are returned as `error` |
+
+Validation: title ≤80 chars, description ≤250, comma-joined tags ≤200,
+copyright 1 or 2 (repost requires `source`); CLI upload optionally reads a
+metadata sidecar (`<video>.yaml`/`<video>.json`, or `<stem>.yaml`/`<stem>.json`)
+and uses it as prompt defaults. Web API errors map `-101` (login expired),
+`-352`/`-412` (risk control) and `-509` (rate limit) to actionable messages;
+transient HTTP/network errors retry with bounded backoff. Comment replies are
+strictly human-in-the-loop in the CLI, with a configurable pause
+(`biliup.reply_delay_seconds`, default 6 s) between consecutive replies.
+
 ### src/telegram.py — `TelegramClient`
 
 Telegram client with **two transports behind one API**, used for both
@@ -323,7 +364,7 @@ are independent: different session files, separate connections.
 - `src/google_oauth.py` — shared Google OAuth 2.0 helpers used by Drive and YouTube: `GoogleTokenStore` (managed YAML token block, mode 0600, cached parse), installed-app loopback flow (`run_installed_flow`), credentials refresh request, `proxy_info`/proxy-bound sessions, credentials JSON reader and token revocation. Proxy applies to login, refresh and API requests.
 - `src/paths.py` — project-wide path constants and helpers (`ensure_directories`, `resolve`, `resolve_config`, `browser_auth_file`). All paths anchor to the repo root; no module should use bare relative filenames.
 - `src/lyrics.py` — LRC formatting only: `format_timestamp`, `lrc_path_for` (audio path → `.lrc` sidecar), `format_lrc` (metadata header + `[mm:ss.xx]` lines for `TimedLyrics`, untagged text for plain lyrics). No network access; fetching lives in `src/ytmusic.py`.
-- `src/config.py:11` — `load_config(path)` → dict; resolves `config.yaml` in `config/` (bare name) or the given path; raises on missing file / YAML error. `update_section(path, key, value)` rewrites one top-level YAML section between `# >>> key …` / `# <<< key <<<` markers, preserving the rest of the file (used for `buildin.auth`).
+- `src/config.py:11` — `load_config(path)` → dict; resolves `config.yaml` in `config/` (bare name) or the given path; raises on missing file / YAML error. `update_section(path, key, value)` rewrites one top-level YAML section between `# >>> key …` / `# <<< key <<<` markers, preserving the rest of the file (used for managed `auth` token blocks such as `buildin`, `google_drive_token` and `youtube_token`).
 - `src/args.py:4` — argparse; `--no-proxy`, `--proxy-port`, `--no-lyrics`, `--log-file` are defined; the proxy flags are used by `main._resolve_proxy()` (src/args.py:21,26), `--no-lyrics` overrides `ytmusic_download_lyrics`, `--log-file` is parsed but unused.
 - `src/proxy.py` — `system_proxy()`: reads `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (any case), then GNOME `org.gnome.system.proxy` settings; normalizes `socks://` and bare `host:port`. No network access.
 - `src/config_tools.py` — `python -m src.config_tools inline-browser` writes `config/browser.json` into `config.yaml` as the managed `ytmusic.auth` block (idempotent, preserves the rest of the file).
@@ -367,17 +408,21 @@ are independent: different session files, separate connections.
 ### 11. YouTube channel uploads
 `CLI.youtube_channel_login` → `YouTubeChannelClient.login`: `InstalledAppFlow` (Desktop-app client, optionally the same as Drive) → browser consent with `youtube.upload` + `youtube` scopes → token saved to `config.yaml` (`youtube_token`, managed block) with channel title/id. `youtube_channel_upload_video` → `upload_video` (resumable `videos.insert`; optional thumbnail and playlist add; Telegram notification on success). Other commands map to `update_video`, `set_thumbnail`, `create_playlist`/`list_playlists`/`add_to_playlist`, `list_channel_videos`, `channel_info`. Expired access tokens refresh transparently; revoked tokens raise `YouTubeChannelError` telling the user to log in again.
 
+### 12. Bilibili channel via biliup
+`CLI.bilibili_channel_login` → `BiliupClient.login` opens the TV-app confirmation page in the desktop browser (`passport.bilibili.com/x/passport-tv-login/qrcode/auth_code` then polling `qrcode/poll`; 86039 pending, 86090 scanned/pending, 86038 expired) and writes a biliup `LoginInfo` JSON (`platform: BiliTV`) with mode 0600. `bilibili_channel_upload_video` → `upload_video` validates metadata (with optional sidecar defaults), then runs `biliup upload --title … --desc … --tag … --tid … --cover … --copyright … --submit app|web <video>`; output/progress is inherited from the terminal and a Telegram notification is sent on success. `bilibili_channel_update_video` → `biliup edit <BV…>`; `list_videos` → `biliup list` parsed TSV; `comments` / `reply` → `biliup comments` / `reply [--execute]`; `renew` → `biliup renew`. Stats: `user_info` calls `/x/web-interface/nav` with the cookie header, `user_stats` calls `/x/relation/stat`, `video_info`/`recent_video_stats` call `/x/web-interface/view?bvid=…`. The comment-reply command prints numbered comments, asks for one reply at a time, requires `[y/N]` confirmation, and sleeps `reply_delay_seconds` between sends. Logout deletes the local cookie file.
+
 ## File schemas
 
 | File | Written by | Schema |
 |------|-----------|--------|
-| `config/config.yaml` | user (+ app for `buildin.auth` / `ytmusic.auth` / `google_drive_token.auth` / `youtube_token.auth`) | `yamusic_token`; optional `ytmusic_download_dir: <path>` (YT output root, relative to repo root, default `downloads`), optional `ytmusic:` (`proxy: <url> | system | false` — absent means auto-detect the system proxy, plus the managed `auth` block with the YouTube browser headers), optional `buildin:` (`mcp_url`, managed `auth` with `{access_token, refresh_token, expires_at, client_id, client_secret?, resource, token_endpoint}`), optional `google_drive:` (`client_id`, `client_secret`, `folder`, optional `scopes`, `credentials_file`) plus the managed `google_drive_token:` block (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account}`), optional `telegram:` (`token`, `transport: bot-api | mtproto`, `api_id`, `api_hash`, `phone`, `chats`, `api_base`, `proxy: false | system | <url>`, `proxy_url`, `mtproto: {host, port, secret}`), optional `youtube:` (`client_id`/`client_secret` optional fallback to `google_drive`, `default_privacy`, `category_id`, `scopes`, `credentials_file`, `proxy`) plus managed `youtube_token:` (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account, channel_id}`); mode 0600; gitignored |
+| `config/config.yaml` | user (+ app for `buildin.auth` / `ytmusic.auth` / `google_drive_token.auth` / `youtube_token.auth`) | `yamusic_token`; optional `ytmusic_download_dir: <path>` (YT output root, relative to repo root, default `downloads`), optional `ytmusic:` (`proxy: <url> | system | false` — absent means auto-detect the system proxy, plus the managed `auth` block with the YouTube browser headers), optional `buildin:` (`mcp_url`, managed `auth` with `{access_token, refresh_token, expires_at, client_id, client_secret?, resource, token_endpoint}`), optional `google_drive:` (`client_id`, `client_secret`, `folder`, optional `scopes`, `credentials_file`) plus the managed `google_drive_token:` block (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account}`), optional `telegram:` (`token`, `transport: bot-api | mtproto`, `api_id`, `api_hash`, `phone`, `chats`, `api_base`, `proxy: false | system | <url>`, `proxy_url`, `mtproto: {host, port, secret}`), optional `youtube:` (`client_id`/`client_secret` optional fallback to `google_drive`, `default_privacy`, `category_id`, `scopes`, `credentials_file`, `proxy`) plus managed `youtube_token:` (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account, channel_id}`), optional `biliup:` (`binary`, `cookies`, `default_tid`, `default_copyright`, `submit`, `reply_delay_seconds`, `timeout`, `proxy`); mode 0600; gitignored |
 | `config/ex_config.yaml` | repo | template for the above |
 | `config/browser.json` | `ytmusicapi browser --file config/browser.json` (optional) | legacy ytmusicapi headers-auth file (live cookies; sensitive); used only when `ytmusic.auth` is absent |
 | `config/buildin_music.json` | Buildin menu 6 | `{page_id, database_id}` cache for the `Music Library` page and `Playlists` database; gitignored |
 | `config/telegram.json` | Telegram listener / menu 4 | `{chats: [<chat id>], allow: [<user id>]}`; gitignored |
 | `config/telegram_mtproto.session` | MTProto transport | Telethon SQLite session (auth key + DC); created on first connect; gitignored |
 | `config/telegram_user.session` | Telegram menu → User: log in | Telethon SQLite session for the **user account** (Saved Messages); gitignored |
+| `config/biliup_cookies.json` | Bilibili menu → Log in (browser link; or manual `biliup login`) | biliup `LoginInfo` JSON: `cookie_info.cookies` (SESSDATA/bili_jct/…), `token_info` (mid/tokens), `sso`, `platform: BiliTV`; live session, mode 0600, gitignored |
 | `data/playlists_map.yaml` | YT menu 5 / user | `Title: {id: PLxxxx, artists: [..]}` |
 | `data/playlists_map_updated.yaml` | YT menu 5 | same schema; staging copy produced by the update command |
 | `data/yamusic.yaml` | Ya menu 4 / user | `Title: {kind: 1084, artists: [..]}` |
@@ -399,6 +444,7 @@ All YAML in the repo uses UTF-8 with `allow_unicode=True` (Cyrillic/Georgian tit
 - **Buildin.ai MCP** (`https://mcp.buildin.ai/message`): optional; direct HTTPS (no SOCKS5), OAuth 2.1 with dynamic client registration and PKCE, no API key. Only used when a Buildin command is invoked.
 - **Google Drive API** (`google-api-python-client` + `google-auth-oauthlib`): optional; OAuth 2.0 Desktop-app client, scope `https://www.googleapis.com/auth/drive` by default, token in `config/config.yaml` (`google_drive_token`). Only used when a Drive command is invoked. Drive traffic uses the same resolved route as YouTube (`main._resolve_proxy` → `google_drive.proxy` / system proxy / `--no-proxy` / `--proxy-port`), passed explicitly to `httplib2` (HTTP, SOCKS4 or SOCKS5); the token-revoke POST uses the same proxy.
 - **YouTube Data API v3** (`google-api-python-client` + `google-auth-oauthlib`): optional; reuses the Google OAuth Desktop-app client (Google Cloud project with YouTube Data API v3 enabled and `youtube.upload`/`youtube` scopes on the consent screen), token in `youtube_token`. Only used when a YouTube Channel command is invoked. Same proxy mechanism as Drive; quota is 10,000 units/day by default (1600 per upload).
+- **biliup CLI** (`https://github.com/biliup/biliup`, external binary): optional; used for Bilibili renew/upload/edit/list/show/comments/reply; login is an in-app English browser-link flow (TV-app auth/poll). Install the release binary (`biliupR-v*-x86_64-linux.tar.xz`) or `npm i -g @biliup/cli`, or point `biliup.binary` at it. Session cookies live in `config/biliup_cookies.json` (written by the English browser-link login or `biliup login`, mode 0600, gitignored). Statistics use `requests` against public endpoints `/x/web-interface/nav`, `/x/relation/stat`, `/x/web-interface/view`. Proxy follows `_resolve_proxy` (`biliup.proxy` / system proxy / `--no-proxy` / `--proxy-port`) and is passed to biliup as `-p` and to web requests. `bilibili-api-python` (`Nemo2011/bilibili-api`) is deliberately not used — it was shut down permanently in 2026.
 
 ## Known issues / tech debt
 
