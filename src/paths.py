@@ -36,6 +36,7 @@ TELEGRAM_STATE_FILE = CONFIG_DIR / "telegram.json"
 TELEGRAM_SESSION_FILE = CONFIG_DIR / "telegram_mtproto.session"
 TELEGRAM_USER_SESSION_FILE = CONFIG_DIR / "telegram_user.session"
 BILIUP_COOKIE_FILE = CONFIG_DIR / "biliup_cookies.json"
+XIAOHEIHE_SESSION_HOME = CONFIG_DIR / "xiaoheihe"
 PLAYLISTS_MAP_FILE = DATA_DIR / "playlists_map.yaml"
 YAMUSIC_MAP_FILE = DATA_DIR / "yamusic.yaml"
 
