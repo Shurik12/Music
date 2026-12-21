@@ -125,3 +125,18 @@ ytmusic_download_lyrics: true
 #     # timeout: 30           # timeout for small stats web requests
 #     # proxy: system         # URL | system | false; absent = auto (system proxy)
 
+# Optional: Xiaoheihe (小黑盒) integration via the external `xiaoheihe-cli`
+# (https://github.com/AaronZ345/xiaoheihe-cli). Install it separately, e.g.
+#   uv tool install git+https://github.com/AaronZ345/xiaoheihe-cli.git
+# and log in once from the Xiaoheihe menu (browser, QR code, or cookie file).
+# The session is stored project-locally under config/xiaoheihe/ (mode 0700 dir
+# / 0600 file, gitignored) via XHH_OPERATOR_HOME. Proxy follows the same rules
+# as `ytmusic.proxy` and is exported to the CLI subprocess as HTTPS_PROXY /
+# HTTP_PROXY / ALL_PROXY.
+#   xiaoheihe:
+#     binary: xiaoheihe-cli    # command name or absolute path
+#     session_home: config/xiaoheihe   # runtime dir (session.json lives here)
+#     timeout: 120             # seconds for regular commands
+#     login_timeout: 300       # interactive login wait (1..600 seconds)
+#     # proxy: system         # URL | system | false; absent = auto (system proxy)
+

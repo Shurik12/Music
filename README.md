@@ -15,6 +15,7 @@ It can:
 - Optional **Google Drive** backup (OAuth login, list files, upload files or a whole downloads folder).
 - Optional **YouTube channel** tools via YouTube Data API v3 (upload videos, metadata/thumbnails, channel playlists), reusing the Google Drive OAuth client.
 - Optional **Bilibili channel** tools via the external [biliup](https://github.com/biliup/biliup) CLI + cookie session: upload/edit videos, list videos, view stats, read and reply to comments (human-in-the-loop).
+- Optional **Xiaoheihe (小黑盒)** tools via the external [xiaoheihe-cli](https://github.com/AaronZ345/xiaoheihe-cli) JSON CLI: browser/QR/cookie login, personal games and reviews (list/read/write/delete), home feed, profile, search, posts/comments read and reply, draft/publish/edit/delete posts (human-in-the-loop).
 - Optional **Telegram bot** (Bot API): push notifications after sync/downloads and run commands (`/transfer`, `/download`, …) from a chat.
 
 ## Requirements
@@ -31,6 +32,7 @@ It can:
   - Google Drive OAuth client id/secret (optional; `google_drive` in `config/config.yaml`)
   - YouTube Data API v3 (optional; reuses `google_drive` OAuth client, token in `youtube_token`)
   - Bilibili via biliup (optional; install the `biliup` CLI, log in once to create `config/biliup_cookies.json`)
+  - Xiaoheihe (optional; install `xiaoheihe-cli` from git, log in once via browser/QR/cookie to create `config/xiaoheihe/session.json`)
 
 Dependencies are managed with [uv](https://docs.astral.sh/uv/) — declared in `pyproject.toml`, pinned in `uv.lock`:
 
@@ -361,13 +363,62 @@ phone/SMS verification if there is no existing browser session; importing
 upload asks for a web captcha, finish that upload in the browser and use the
 scripts for stats/comments instead.
 
+### Xiaoheihe via xiaoheihe-cli (optional)
+
+The Xiaoheihe integration wraps the external
+[**xiaoheihe-cli**](https://github.com/AaronZ345/xiaoheihe-cli) JSON CLI
+(`xiaoheihe-cli -f json …`) — not its MCP or REST server, and not raw HTTP.
+The upstream tool owns browser/QR login, request signing, session storage and
+read-back verification; using its CLI keeps that machinery isolated from this
+project without adding Playwright/FastAPI dependencies.
+
+1. Install `xiaoheihe-cli` (Python ≥3.11; it is distributed from git, not PyPI):
+
+   ```bash
+   uv tool install git+https://github.com/AaronZ345/xiaoheihe-cli.git
+   xiaoheihe-cli doctor
+   ```
+
+   If you use `--browser` login, install a Playwright engine when needed
+   (`playwright install chromium`) or choose an installed system browser
+   (`chrome`, `edge`, `brave`, `firefox`, …). On a headless machine use the QR
+   login or import a cookie file.
+
+2. Optional settings in `config/config.yaml`:
+
+   ```yaml
+   xiaoheihe:
+     binary: xiaoheihe-cli          # command name or absolute path
+     session_home: config/xiaoheihe # runtime dir (session.json lives here)
+     timeout: 120                   # seconds for regular commands
+     login_timeout: 300             # interactive login wait (1..600)
+     # proxy: system                # same rules as ytmusic.proxy
+   ```
+
+3. Choose mode **8 (Xiaoheihe)** and run **1 (Log in)**. Pick **browser**
+   (opens the official login page in a separate browser context), **QR**
+   (scan with the Xiaoheihe app; ASCII QR is printed in the terminal and worked
+   best in a real TTY), or **cookie file** (import a `name=value; …` cookie
+   string from a file). The session is saved to `config/xiaoheihe/session.json`
+   (directory mode `0700`, file mode `0600`, gitignored) via
+   `XHH_OPERATOR_HOME`. Run **2 (Status)** to verify it online, and **13 (Log
+   out)** to delete it locally.
+
+Notes: `xiaoheihe.proxy` follows the usual `ytmusic.proxy` rules and is passed
+to the CLI subprocess as `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`; direct mode
+clears those variables for the subprocess. Writes (reviews, comments/replies,
+posts) always show a `--dry-run` plan and ask `[y/N]` before submitting. The
+upstream CLI reports `accepted` (platform received) separately from `verified`
+(read-back confirmed); if verification fails, check the platform before
+retrying — writes are never auto-retried.
+
 ## Usage
 
 ```bash
 uv run main.py             # or: make run
 ```
 
-The tool is an interactive menu. Pick an API mode (YouTube Music, Yandex Music, Buildin AI, Telegram, Google Drive, YouTube Channel or Bilibili Channel), then issue commands.
+The tool is an interactive menu. Pick an API mode (YouTube Music, Yandex Music, Buildin AI, Telegram, Google Drive, YouTube Channel, Bilibili Channel or Xiaoheihe), then issue commands.
 
 ### YouTube Music mode
 
@@ -506,12 +557,37 @@ uploads and replies send a Telegram notification when configured. Replies are
 always human-confirmed (never automatic), and consecutive replies pause for
 `biliup.reply_delay_seconds` (default 6s).
 
+### Xiaoheihe mode
+
+Requires the `xiaoheihe-cli` setup above (see [Xiaoheihe via xiaoheihe-cli (optional)](#xiaoheihe-via-xiaoheihe-cli-optional)).
+
+| # | Command | What it does |
+|---|---------|--------------|
+| 1 | Log in (browser / QR / cookie) | Browser login page, terminal QR code, or cookie-file import; saves the session under `config/xiaoheihe/` |
+| 2 | Status | Prints binary/session state, user id and proxy; verifies the session online when present |
+| 3 | My games | Lists personal game records (optional name filter, limit/offset) |
+| 4 | My reviews | Lists personal scores and reviews on a platform (default `steam`; summary-only mode is faster) |
+| 5 | Get review | Shows personal score and full review text for one game appid |
+| 6 | Create / edit / delete review | Dry-run preview, confirmation, then submits or deletes a personal review (1–5 star score + text) |
+| 7 | Home feed | Lists home feed items |
+| 8 | Profile & my posts | Shows your profile and recent posts |
+| 9 | Search | Searches posts, games, topics or users |
+| 10 | Get post & comments | Accepts a post id or URL; prints decoded post text and comment floors |
+| 11 | Comment / reply on a post | Posts a comment or replies to a comment (by ID pair or unique full text), optional images; dry-run plan + confirmation; Telegram notification on accepted write |
+| 12 | Publish / edit / delete post | Article or image-text post with optional Markdown/HTML file, images, communities (max 2) and hashtags (max 5); drafts by default; dry-run plan + confirmation |
+| 13 | Log out (delete session) | Deletes the local Xiaoheihe session after confirmation |
+
+Items 3–12 start the login flow automatically when no session is present.
+Writes are never retried automatically; when a write is accepted but read-back
+verification fails (`accepted=true, verified=false`), check the platform before
+retrying.
+
 ### CLI flags
 
 ```
 --config PATH      Config file (default: config/config.yaml)
 --output NAME      Output JSON for transfer results (default: tracks.json, relative paths go to logs/)
---no-proxy         Connect directly, ignoring the system proxy and ytmusic/google_drive/youtube/biliup `proxy`
+--no-proxy         Connect directly, ignoring the system proxy and ytmusic/google_drive/youtube/biliup/xiaoheihe `proxy`
 --proxy-port N     Use socks5://127.0.0.1:N (e.g. 9150 for Tor); overrides config
 --no-lyrics        Do not save synced lyrics (.lrc) for YouTube Music downloads
 --log-level LEVEL  DEBUG|INFO|WARNING|ERROR|CRITICAL (default: INFO)
@@ -533,12 +609,14 @@ src/buildin_maps.py     Playlist-map sync with a Buildin database
 src/googledrive.py      Google Drive client (OAuth login, list, upload)
 src/youtube.py          YouTube channel client (Data API v3 uploads/playlists)
 src/biliup.py           Bilibili channel client (biliup CLI wrapper + web stats API)
+src/xiaoheihe.py        Xiaoheihe client (xiaoheihe-cli JSON wrapper)
 src/paths.py            Project-wide path constants (anchored to the repo root)
 src/config.py           YAML config loader
 src/args.py             argparse definitions
 src/logger.py           File-only logging setup
 config/config.yaml      Yandex token + Telegram/Buildin/Google Drive/YouTube/Bilibili settings (gitignored)
 config/biliup_cookies.json  biliup login session cookies (gitignored, mode 0600)
+config/xiaoheihe/session.json  Xiaoheihe login session cookies (gitignored, dir 0700 / file 0600)
 config/ex_config.yaml   Example config template
 config/browser.json     Legacy YouTube auth (optional, gitignored)
 config/buildin_music.json   Cached Buildin page/database IDs (gitignored)
@@ -594,6 +672,7 @@ All paths are anchored to the repository root, so the CLI can be launched from a
 
 - `config/config.yaml` holds the live Yandex token, Telegram credentials, Buildin OAuth tokens and the Google OAuth client secret + tokens (`google_drive_token` and `youtube_token`; one OAuth client secret can be reused by both); it is gitignored and written with mode `0600` — never commit or paste it.
 - `config/biliup_cookies.json` is a Bilibili login session equivalent to your account credentials (`SESSDATA`/`bili_jct` etc.). It is gitignored and written with mode `0600` by the browser-link login (or `biliup login`) — never commit, paste or log its contents. Log out / re-run login if it leaks.
+- `config/xiaoheihe/session.json` is a Xiaoheihe login session equivalent to your account credentials, written by `xiaoheihe-cli` (directory mode `0700`, file mode `0600`, gitignored). Never commit, paste or log its contents; use Xiaoheihe → 13 (Log out) to delete it if it leaks.
 - Google OAuth client JSON files (`google_drive.credentials_file` / `youtube.credentials_file`) contain the client secret. Keep them outside the repo or under `config/` with a `*credentials*.json` / `*oauth*.json` name — those patterns are gitignored.
 - YouTube auth cookies now live in `config/config.yaml` (`ytmusic.auth`), which is gitignored and mode `0600`. The legacy `config/browser.json` (if present) is still honoured as a fallback and stays gitignored. Do not paste their contents anywhere. Re-export procedure: README → *Re-exporting YouTube auth* — use DevTools **Copy as fetch (Node.js)**, not plain *Copy as fetch* (which drops the `Cookie` header).
 - `config/buildin_music.json` only contains Buildin page/database IDs (no secrets) but is gitignored because it is local state.

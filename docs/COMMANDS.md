@@ -16,7 +16,7 @@ uv run main.py [flags]         # or: make run
 |------|---------|--------|-------------|
 | `--config PATH` | `config/config.yaml` | wired | YAML file with the Yandex token; a bare name is looked up in `config/` (then the legacy repo root) |
 | `--output NAME` | `tracks.json` | wired | Transfer result JSON; relative paths are placed under `logs/` (main.py:30) |
-| `--no-proxy` | off | wired | Forces a direct connection, ignoring the system proxy and `ytmusic.proxy` / `google_drive.proxy` / `youtube.proxy` / `biliup.proxy` |
+| `--no-proxy` | off | wired | Forces a direct connection, ignoring the system proxy and `ytmusic.proxy` / `google_drive.proxy` / `youtube.proxy` / `biliup.proxy` / `xiaoheihe.proxy` |
 | `--proxy-port N` | — | wired | Routes YouTube/Google calls through `socks5://127.0.0.1:N` (e.g. `9150` for Tor); wins over config and the system proxy |
 | `--no-lyrics` | off | wired | Skips synced-lyrics (`.lrc`) fetching for YouTube Music downloads; overrides `ytmusic_download_lyrics` |
 | `--log-level LEVEL` | `INFO` | wired | `DEBUG`–`CRITICAL` |
@@ -37,7 +37,7 @@ uv run main.py [flags]         # or: make run
 
 **Flow:**
 
-1. **Mode selection** (curses): YouTube Music / Yandex Music / Buildin AI / Telegram / Google Drive / YouTube Channel / Bilibili Channel. `q`/`Esc` exits.
+1. **Mode selection** (curses): YouTube Music / Yandex Music / Buildin AI / Telegram / Google Drive / YouTube Channel / Bilibili Channel / Xiaoheihe. `q`/`Esc` exits.
 2. Inside a mode (curses sub-menu): navigate, select a command. `q`/`Esc` returns to mode selection.
 3. After a command completes, `_pause()` prints `Press Enter to continue...` and waits — results stay on screen.
 4. `Ctrl+C` quits gracefully; unexpected exceptions print a red `Error: ...` and return to the menu.
@@ -196,6 +196,41 @@ uses the same proxy rules as `ytmusic.proxy`; `--no-proxy` / `--proxy-port N`
 also apply. Keep comment replies human-confirmed and infrequent; use a stable
 IP and pauses to avoid anti-spam filters.
 
+## Xiaoheihe mode (xiaoheihe-cli)
+
+Handler: `_dispatch_xiaoheihe(idx)` (src/cli.py). Menu items in
+`CLI.XIAOHEIHE_MENU`. The client is `XiaoheiheClient` (src/xiaoheihe.py): it
+shells out to `xiaoheihe-cli -f json <command>` and parses the JSON envelope.
+The upstream CLI owns browser/QR login, request signing and session storage
+(project-local `config/xiaoheihe/session.json` via `XHH_OPERATOR_HOME`).
+Requires the `xiaoheihe-cli` executable in `PATH` (or `xiaoheihe.binary`);
+startup performs no subprocess or network call.
+
+| # | Action | Implementation | Side effects / notes |
+|---|--------|----------------|----------------------|
+| 1 | Log in (browser / QR / cookie) | `xiaoheihe_login` → `XiaoheiheClient.login` | Prompts method: browser (optional browser name, e.g. `chrome`/`chromium`/`firefox`/`brave`), QR code (scan with the Xiaoheihe app), or cookie-file import; runs `xiaoheihe-cli -f json login …`; writes session to `config/xiaoheihe/session.json` (mode 0700 dir / 0600 file) |
+| 2 | Status | `xiaoheihe_status` → `status()` / `auth_status()` | Local binary/session state + user id + proxy; if a session exists, verifies it online via `auth status` |
+| 3 | My games | `xiaoheihe_games` → `games()` | Prompts limit/offset/name filter; runs `games` |
+| 4 | My reviews | `xiaoheihe_reviews` → `reviews()` | Prompts limit/offset/platform/summary; runs `review list` (summary avoids one request per game) |
+| 5 | Get review | `xiaoheihe_review_get` → `review()` | Prompts appid; runs `review get`, prints score and full review text |
+| 6 | Create / edit / delete review | `xiaoheihe_review_write` → `write_review()` / `delete_review()` | Runs a `--dry-run` preview, shows the plan, requires `[y/N]`, then executes; prints `accepted` / `verified` |
+| 7 | Home feed | `xiaoheihe_feed` → `feed()` | Prompts limit/offset; runs `feed` |
+| 8 | Profile & my posts | `xiaoheihe_profile` → `profile()` | Prompts recent post count; runs `profile` |
+| 9 | Search | `xiaoheihe_search` → `search()` | Prompts keyword/type (post/game/topic/user)/limit/offset; runs `search` |
+| 10 | Get post & comments | `xiaoheihe_post` → `post()` | Accepts post id or URL; runs `post get --offset --limit`, prints decoded post text and comment floors |
+| 11 | Comment / reply on a post | `xiaoheihe_comment` → `comment()` | Comment or reply (by explicit reply-id + root-id, or unique full comment text), optional local images; dry-run plan + `[y/N]` confirmation; Telegram notification on accepted write |
+| 12 | Publish / edit / delete post | `xiaoheihe_post_write` → `write_post()` / `delete_post()` | Article or image_text, optional content file/images/communities/hashtags/tag; draft unless confirmed publish; delete supports drafts; dry-run plan + `[y/N]` confirmation |
+| 13 | Log out (delete session) | `xiaoheihe_logout` → `logout()` | Asks `[y/N]`, then deletes the local session via `xiaoheihe-cli logout` (no server-side revoke) |
+
+Items 3–12 call `xiaoheihe_ensure_login` and start the login flow when no
+local session is present. Error envelopes map `auth`, `captcha`, `rate_limit`
+and `network` to actionable hints (`XiaoheiheError`). Writes are never retried
+automatically; when the platform accepts a write but read-back verification
+fails (`accepted=true, verified=false`), the CLI warns and tells you to check
+before resubmitting. `xiaoheihe.proxy` uses the same proxy rules as
+`ytmusic.proxy` (`--no-proxy` / `--proxy-port N` also apply) and is exported to
+the subprocess as `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`.
+
 ## Direct file outputs
 
 All paths are relative to the repository root (see `src/paths.py`).
@@ -216,6 +251,7 @@ All paths are relative to the repository root (see `src/paths.py`).
 | Google Drive 1 | `config/config.yaml` (`google_drive_token` block) |
 | YouTube Channel 1 | `config/config.yaml` (`youtube_token` block) |
 | Bilibili Channel 1 | `config/biliup_cookies.json` (biliup session cookies, mode 0600, gitignored) |
+| Xiaoheihe 1 | `config/xiaoheihe/session.json` (xiaoheihe-cli session cookies, mode 0700 dir / 0600 file, gitignored) |
 | Google Drive 5 | Files/folders in the configured Google Drive folder (remote) |
 | every run | `logs/music_api_<timestamp>.log` |
 

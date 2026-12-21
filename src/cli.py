@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,7 @@ from .buildin_maps import MapSyncError, export_maps, import_maps, write_imported
 from .googledrive import FOLDER_MIME, GoogleDriveClient, GoogleDriveError
 from .youtube import YouTubeChannelClient, YouTubeChannelError
 from .biliup import BiliupClient, BiliupError
+from .xiaoheihe import XiaoheiheClient, XiaoheiheError
 from .telegram import TelegramClient, TelegramError
 from .telegram_user import TelegramUserClient
 from .telegram_commands import create_handler
@@ -91,13 +93,29 @@ class CLI:
         "Renew login (biliup)",
         "Log out (delete cookies)",
     ]
+    XIAOHEIHE_MENU = [
+        "Log in (browser / QR / cookie)",
+        "Status",
+        "My games",
+        "My reviews",
+        "Get review",
+        "Create / edit / delete review",
+        "Home feed",
+        "Profile & my posts",
+        "Search",
+        "Get post & comments",
+        "Comment / reply on a post",
+        "Publish / edit / delete post",
+        "Log out (delete session)",
+    ]
     def __init__(self, yamusic: YaMusicHandle, ytmusic: YTMusicClient,
                  buildin: BuildinClient, args,
                  telegram: Optional[TelegramClient] = None,
                  telegram_user: Optional[TelegramUserClient] = None,
                  google_drive: Optional[GoogleDriveClient] = None,
                  youtube_channel: Optional[YouTubeChannelClient] = None,
-                 bilibili_channel: Optional[BiliupClient] = None) -> None:
+                 bilibili_channel: Optional[BiliupClient] = None,
+                 xiaoheihe: Optional[XiaoheiheClient] = None) -> None:
         self.yamusic = yamusic
         self.ytmusic = ytmusic
         self.buildin = buildin
@@ -107,8 +125,9 @@ class CLI:
         self.google_drive = google_drive
         self.youtube_channel = youtube_channel
         self.bilibili_channel = bilibili_channel
+        self.xiaoheihe = xiaoheihe
         self.running = True
-        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram', 'gdrive', 'youtube_channel' or 'bilibili_channel'
+        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram', 'gdrive', 'youtube_channel', 'bilibili_channel' or 'xiaoheihe'
 
     @staticmethod
     def _select(title: str, items: list[str],
@@ -1800,6 +1819,713 @@ class CLI:
             return
         print(color.green("Bilibili cookies deleted locally."))
 
+    # ------------------------------------------------------------------ Xiaoheihe (xiaoheihe-cli)
+    def _need_xiaoheihe(self) -> Optional[XiaoheiheClient]:
+        if self.xiaoheihe is None:
+            print(color.red("Xiaoheihe is not available (not initialized)."))
+            return None
+        return self.xiaoheihe
+
+    def xiaoheihe_ensure_login(self) -> bool:
+        client = self._need_xiaoheihe()
+        if client is None:
+            return False
+        if client.is_authorized():
+            return True
+        print(color.yellow("Xiaoheihe login is required for this command."))
+        return self.xiaoheihe_login()
+
+    @staticmethod
+    def _xiaoheihe_id(value: str) -> str:
+        text = str(value or "").strip()
+        match = re.search(r"/link/([A-Za-z0-9_-]+)", text)
+        return match.group(1) if match else text
+
+    @staticmethod
+    def _xiaoheihe_first(item: dict, *names):
+        if not isinstance(item, dict):
+            return ""
+        for name in names:
+            value = item.get(name)
+            if value not in (None, "", [], {}):
+                return value
+        return ""
+
+    @staticmethod
+    def _xiaoheihe_text(value: Any) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            return str(value)
+        stripped = value.strip()
+        if stripped.startswith("["):
+            try:
+                blocks = json.loads(stripped)
+            except json.JSONDecodeError:
+                return value
+            if isinstance(blocks, list):
+                parts = []
+                for block in blocks:
+                    if not isinstance(block, dict):
+                        continue
+                    text = block.get("text")
+                    if not isinstance(text, str):
+                        continue
+                    if block.get("type") == "html":
+                        text = re.sub(r"<[^>]+>", " ", text)
+                    text = " ".join(text.split())
+                    if text:
+                        parts.append(text)
+                if parts:
+                    return "\n".join(parts)
+        return value
+
+    @classmethod
+    def _xiaoheihe_records(cls, data: Any, keys: tuple[str, ...]) -> list[dict]:
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
+        if not isinstance(data, dict):
+            return []
+        roots = []
+        if "result" in data:
+            roots.append(data["result"])
+        roots.append(data)
+        for root in roots:
+            if isinstance(root, list):
+                return [item for item in root if isinstance(item, dict)]
+            if isinstance(root, dict):
+                for key in keys:
+                    value = root.get(key)
+                    if isinstance(value, list):
+                        return [item for item in value if isinstance(item, dict)]
+        return []
+
+    @staticmethod
+    def _xiaoheihe_wrap(item: dict) -> dict:
+        if not isinstance(item, dict):
+            return item
+        for key in ("link", "info"):
+            nested = item.get(key)
+            if isinstance(nested, dict):
+                return nested
+        return item
+
+    def _print_xiaoheihe_records(self, data: Any, keys: tuple[str, ...]) -> None:
+        items = self._xiaoheihe_records(data, keys)
+        if not items:
+            print(color.yellow("No results."))
+            if data:
+                print(json.dumps(data, indent=2, ensure_ascii=False))
+            return
+        for index, raw in enumerate(items, 1):
+            item = self._xiaoheihe_wrap(raw)
+            name = self._xiaoheihe_first(
+                item, "title", "name", "game_name", "username", "nickname", "topic_name"
+            )
+            ident = self._xiaoheihe_first(
+                item, "appid", "steam_appid", "linkid", "link_id", "commentid",
+                "post_id", "userid", "id",
+            )
+            if not ident:
+                ident = self._xiaoheihe_first(
+                    raw, "appid", "linkid", "link_id", "commentid", "post_id",
+                    "userid", "id",
+                )
+            score = self._xiaoheihe_first(raw, "personal_score", "comment_score")
+            author = ""
+            for user_key in ("user", "author"):
+                user = item.get(user_key)
+                if isinstance(user, dict):
+                    author = self._xiaoheihe_first(user, "username", "nickname", "name")
+                    if author:
+                        break
+            if not author:
+                author = self._xiaoheihe_first(item, "username", "nickname")
+            meta = []
+            if ident not in ("", None):
+                meta.append(str(ident))
+            if score not in ("", None):
+                meta.append(f"score {score}")
+            if author and str(author) != str(name):
+                meta.append(f"by {author}")
+            title_text = str(name) if name not in ("", None) else "(untitled)"
+            line = f"{index:>3}. {color.cyan(title_text)}"
+            if meta:
+                line += "  [" + ", ".join(meta) + "]"
+            print(line)
+            text = self._xiaoheihe_text(
+                self._xiaoheihe_first(item, "text", "content", "description", "summary")
+            )
+            if text:
+                snippet = " ".join(str(text).split())
+                if len(snippet) > 240:
+                    snippet = snippet[:237] + "…"
+                print(f"      {snippet}")
+
+    def _print_xiaoheihe_write_result(self, result: Any, label: str) -> None:
+        if not isinstance(result, dict):
+            print(color.green(f"Xiaoheihe {label}: done."))
+            return
+        if result.get("dry_run"):
+            print(color.cyan("Dry run only — nothing was submitted."))
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return
+        if result.get("accepted"):
+            print(color.green(f"Xiaoheihe {label}: accepted by the platform."))
+            ident = result.get("link_id") or result.get("comment_id")
+            if ident:
+                print(f"  ID: {ident}")
+            if result.get("verified") is True:
+                print(color.green("  Verified by read-back."))
+            elif result.get("verified") is False:
+                if result.get("operation") == "post.delete":
+                    print(color.yellow("  Verify the post is gone in the app."))
+                else:
+                    print(color.yellow(
+                        "  Read-back verification failed/incomplete — check the platform "
+                        "before retrying; do not resubmit blindly."
+                    ))
+            if result.get("readback_error"):
+                print(color.yellow(f"  Read-back error: {result['readback_error']}"))
+            return
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+
+    def _print_xiaoheihe_post(self, data: Any) -> None:
+        result = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(result, dict):
+            print(json.dumps(data, indent=2, ensure_ascii=False))
+            return
+        link = result.get("link") if isinstance(result.get("link"), dict) else {}
+        if link:
+            title = self._xiaoheihe_first(link, "title", "name") or "(untitled post)"
+            print(color.cyan_bold(str(title)))
+            ident = self._xiaoheihe_first(link, "linkid", "link_id")
+            if ident:
+                print(f"  Post ID: {ident}")
+            user = link.get("user") if isinstance(link.get("user"), dict) else {}
+            author = self._xiaoheihe_first(user, "username", "nickname", "name")
+            if author:
+                print(f"  Author:  {author}")
+            text = self._xiaoheihe_text(self._xiaoheihe_first(link, "text", "content"))
+            if text:
+                print(f"\n{text}")
+        else:
+            print(json.dumps(data, indent=2, ensure_ascii=False))
+            return
+        groups = result.get("comments")
+        if isinstance(groups, list):
+            print(color.bold(f"\nComments ({len(groups)} floors):"))
+            count = 0
+            for group in groups:
+                items = group.get("comment") if isinstance(group, dict) else None
+                if not isinstance(items, list):
+                    continue
+                for pos, comment in enumerate(items):
+                    if not isinstance(comment, dict):
+                        continue
+                    count += 1
+                    ident = comment.get("commentid") or comment.get("id") or ""
+                    user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+                    author = self._xiaoheihe_first(user, "username", "nickname", "name")
+                    body = self._xiaoheihe_text(comment.get("text"))
+                    indent = "    " if pos else "  "
+                    print(f"{indent}{count:>3}. {color.cyan(str(author or '?'))}  [{ident}]")
+                    if body:
+                        snippet = " ".join(str(body).split())
+                        if len(snippet) > 300:
+                            snippet = snippet[:297] + "…"
+                        print(f"{indent}     {snippet}")
+            if not count:
+                print("  No comments.")
+
+    def xiaoheihe_login(self) -> bool:
+        client = self._need_xiaoheihe()
+        if client is None:
+            return False
+        print("Xiaoheihe login method:")
+        print("  1) Browser (opens the official login page)")
+        print("  2) QR code (scan with the Xiaoheihe app)")
+        print("  3) Import cookies from a file")
+        choice = (input("Choose [1]: ").strip() or "1").lower()
+        try:
+            if choice in ("3", "c", "cookie"):
+                path = input("Cookie file path: ").strip()
+                if not path:
+                    print("Cancelled.")
+                    return False
+                data = client.login(method="cookie", cookie_file=path)
+            elif choice in ("2", "q", "qr"):
+                print(color.cyan("Requesting a Xiaoheihe login QR code..."))
+                data = client.login(method="qr")
+            else:
+                browser = input(
+                    "Browser [auto] (auto/chromium/chrome/edge/brave/firefox/...): "
+                ).strip()
+                data = client.login(method="browser", browser=browser or None)
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe login failed: {e}"))
+            return False
+        user = data.get("user_id") or ""
+        method = data.get("method") or ""
+        suffix = ""
+        if user:
+            suffix = f" (user {user}" + (f", {method}" if method else "") + ")"
+        print(color.green(f"Logged in to Xiaoheihe{suffix}."))
+        print(f"  Session file: {client.session_file}")
+        return bool(data.get("authenticated", True))
+
+    def xiaoheihe_status(self) -> None:
+        client = self._need_xiaoheihe()
+        if client is None:
+            return
+        status = client.status()
+        found = color.green("found") if status["binary_found"] else color.red("not found")
+        print(f"  Binary:        {status['binary']} ({found})")
+        print(f"  Session home:  {status['session_home']}")
+        print(f"  Session file:  {status['session_file']}")
+        local = color.green("present") if status["authorized"] else color.red("missing")
+        if status.get("user_id"):
+            local += f" (user {status['user_id']})"
+        print(f"  Local session: {local}")
+        print(f"  Proxy:         {status['proxy'] or 'none (direct connection)'}")
+        if not status["binary_found"]:
+            print(color.red("  xiaoheihe-cli is not installed or not in PATH."))
+            return
+        if not status["authorized"]:
+            print(color.yellow("  Not logged in — run Log in first."))
+            return
+        try:
+            remote = client.auth_status()
+        except XiaoheiheError as e:
+            print(color.red(f"  Online check failed: {e}"))
+            return
+        if remote.get("authenticated"):
+            print(
+                f"  Online status: {color.green('authenticated')} "
+                f"(user {remote.get('user_id')})"
+            )
+        elif remote.get("stored") is False:
+            print(color.yellow("  Online status: no stored session"))
+        else:
+            print(color.yellow(f"  Online status: {json.dumps(remote, ensure_ascii=False)}"))
+
+    def xiaoheihe_games(self) -> None:
+        if not self.xiaoheihe_ensure_login():
+            return
+        client = self._need_xiaoheihe()
+        assert client is not None
+        try:
+            limit = int(input("Games to show [20]: ").strip() or "20")
+            offset = int(input("Offset [0]: ").strip() or "0")
+        except ValueError:
+            print(color.red("Limit and offset must be integers."))
+            return
+        query = input("Filter by game name (optional): ").strip()
+        try:
+            data = client.games(offset=offset, limit=limit, query=query)
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe games failed: {e}"))
+            return
+        self._print_xiaoheihe_records(data, ("games", "game_list", "items"))
+
+    def xiaoheihe_reviews(self) -> None:
+        if not self.xiaoheihe_ensure_login():
+            return
+        client = self._need_xiaoheihe()
+        assert client is not None
+        try:
+            limit = int(input("Reviews to show [20]: ").strip() or "20")
+            offset = int(input("Offset [0]: ").strip() or "0")
+        except ValueError:
+            print(color.red("Limit and offset must be integers."))
+            return
+        platform = input("Platform [steam]: ").strip() or "steam"
+        summary = input(
+            "Summary only (skip full review text)? [Y/n]: "
+        ).strip().lower() not in ("n", "no")
+        try:
+            data = client.reviews(
+                platform=platform, offset=offset, limit=limit, summary=summary
+            )
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe reviews failed: {e}"))
+            return
+        items = data.get("items") if isinstance(data, dict) else None
+        if isinstance(items, list) and items:
+            for index, item in enumerate(items, 1):
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name") or "(untitled)"
+                appid = item.get("appid") or ""
+                score = item.get("personal_score")
+                line = f"{index:>3}. {color.cyan(str(name))}  [{appid}]"
+                if score not in (None, ""):
+                    line += f"  score {score}"
+                print(line)
+                text = item.get("text")
+                if text and not summary:
+                    snippet = " ".join(str(text).split())
+                    if len(snippet) > 300:
+                        snippet = snippet[:297] + "…"
+                    print(f"      {snippet}")
+            next_offset = data.get("next_offset")
+            if next_offset not in (None, ""):
+                more = " (has more)" if data.get("has_more") else ""
+                print(color.yellow(f"Next offset: {next_offset}{more}"))
+        else:
+            print(color.yellow("No personal reviews found."))
+            if data:
+                print(json.dumps(data, indent=2, ensure_ascii=False))
+
+    def xiaoheihe_review_get(self) -> None:
+        if not self.xiaoheihe_ensure_login():
+            return
+        client = self._need_xiaoheihe()
+        assert client is not None
+        appid = input("Game appid: ").strip()
+        if not appid:
+            print("No appid given.")
+            return
+        try:
+            data = client.review(appid)
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe review failed: {e}"))
+            return
+        if not data.get("exists"):
+            print(color.yellow(
+                f"No personal review for appid {data.get('appid') or appid}."
+            ))
+            return
+        print(color.cyan_bold(str(data.get("name") or appid)))
+        print(f"  App ID:    {data.get('appid') or appid}")
+        if data.get("review_id"):
+            print(f"  Review ID: {data['review_id']}")
+        if data.get("personal_score") not in (None, ""):
+            print(f"  Score:     {data['personal_score']} / 5")
+        if data.get("created_at"):
+            print(f"  Created:   {data['created_at']}")
+        if data.get("modified_at"):
+            print(f"  Modified:  {data['modified_at']}")
+        if data.get("text"):
+            print(f"\n{data['text']}")
+
+    def xiaoheihe_review_write(self) -> None:
+        if not self.xiaoheihe_ensure_login():
+            return
+        client = self._need_xiaoheihe()
+        assert client is not None
+        action = (input("Action (create/edit/delete) [create]: ").strip() or "create").lower()
+        if action not in ("create", "edit", "delete"):
+            print(color.red("Action must be create, edit or delete."))
+            return
+        appid = input("Game appid: ").strip()
+        if not appid:
+            print("No appid given.")
+            return
+        try:
+            if action == "delete":
+                plan = client.delete_review(appid, dry_run=True)
+                print(color.cyan("Delete plan:"))
+                print(json.dumps(plan, indent=2, ensure_ascii=False))
+                if input("Delete this personal review? [y/N]: ").strip().lower() not in ("y", "yes"):
+                    print("Cancelled.")
+                    return
+                result = client.delete_review(appid, dry_run=False)
+            else:
+                keep_note = "" if action == "create" else " (blank = keep)"
+                score_raw = input(f"Score 1-5{keep_note}: ").strip()
+                score = int(score_raw) if score_raw else None
+                text = input(f"Review text{keep_note}: ")
+                if not text.strip():
+                    text = None
+                if action == "create" and (score is None or text is None):
+                    print(color.red("Create needs both a score and review text."))
+                    return
+                if action == "edit" and score is None and text is None:
+                    print(color.red("Edit needs a score or review text."))
+                    return
+                kwargs = {"score": score, "content": text, "edit": action == "edit"}
+                plan = client.write_review(appid, dry_run=True, **kwargs)
+                print(color.cyan("Plan:"))
+                print(json.dumps(plan, indent=2, ensure_ascii=False))
+                if input(
+                    f"{action.capitalize()} this review? [y/N]: "
+                ).strip().lower() not in ("y", "yes"):
+                    print("Cancelled.")
+                    return
+                result = client.write_review(appid, dry_run=False, **kwargs)
+        except ValueError:
+            print(color.red("Score must be an integer from 1 to 5."))
+            return
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe review {action} failed: {e}"))
+            return
+        self._print_xiaoheihe_write_result(result, f"review {action} for {appid}")
+
+    def xiaoheihe_feed(self) -> None:
+        if not self.xiaoheihe_ensure_login():
+            return
+        client = self._need_xiaoheihe()
+        assert client is not None
+        try:
+            limit = int(input("Items to show [20]: ").strip() or "20")
+            offset = int(input("Offset [0]: ").strip() or "0")
+        except ValueError:
+            print(color.red("Limit and offset must be integers."))
+            return
+        try:
+            data = client.feed(offset=offset, limit=limit)
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe feed failed: {e}"))
+            return
+        self._print_xiaoheihe_records(
+            data, ("feeds", "feed_list", "links", "link_list", "items", "posts")
+        )
+
+    def xiaoheihe_profile(self) -> None:
+        if not self.xiaoheihe_ensure_login():
+            return
+        client = self._need_xiaoheihe()
+        assert client is not None
+        try:
+            limit = int(input("Recent posts to show [10]: ").strip() or "10")
+        except ValueError:
+            print(color.red("Limit must be an integer."))
+            return
+        try:
+            data = client.profile(limit=limit)
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe profile failed: {e}"))
+            return
+        user = data.get("user") if isinstance(data, dict) else None
+        if isinstance(user, dict) and user:
+            name = self._xiaoheihe_first(user, "username", "nickname", "name") or "Profile"
+            print(color.cyan_bold(str(name)))
+            ident = self._xiaoheihe_first(user, "userid", "heybox_id", "id")
+            if ident:
+                print(f"  User ID: {ident}")
+        posts = data.get("posts") if isinstance(data, dict) else None
+        if isinstance(posts, list) and posts:
+            print(color.bold(f"\nRecent posts ({len(posts)}):"))
+            self._print_xiaoheihe_records(posts, ("post_links", "links", "items"))
+        elif not user:
+            print(json.dumps(data, indent=2, ensure_ascii=False))
+
+    def xiaoheihe_search(self) -> None:
+        if not self.xiaoheihe_ensure_login():
+            return
+        client = self._need_xiaoheihe()
+        assert client is not None
+        keyword = input("Search keyword: ").strip()
+        if not keyword:
+            print("No keyword given.")
+            return
+        kind = input("Type (post/game/topic/user) [post]: ").strip().lower() or "post"
+        try:
+            limit = int(input("Results to show [20]: ").strip() or "20")
+            offset = int(input("Offset [0]: ").strip() or "0")
+        except ValueError:
+            print(color.red("Limit and offset must be integers."))
+            return
+        try:
+            data = client.search(keyword, kind=kind, offset=offset, limit=limit)
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe search failed: {e}"))
+            return
+        self._print_xiaoheihe_records(
+            data,
+            (
+                "links", "games", "topics", "users", "items", "results",
+                "search_result",
+            ),
+        )
+
+    def xiaoheihe_post(self) -> None:
+        if not self.xiaoheihe_ensure_login():
+            return
+        client = self._need_xiaoheihe()
+        assert client is not None
+        post_id = self._xiaoheihe_id(input("Post ID or URL: ").strip())
+        if not post_id:
+            print("No post id given.")
+            return
+        try:
+            limit = int(input("Comments to fetch [20]: ").strip() or "20")
+            offset = int(input("Offset [0]: ").strip() or "0")
+        except ValueError:
+            print(color.red("Limit and offset must be integers."))
+            return
+        try:
+            data = client.post(post_id, offset=offset, limit=limit)
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe post failed: {e}"))
+            return
+        self._print_xiaoheihe_post(data)
+
+    def xiaoheihe_comment(self) -> None:
+        if not self.xiaoheihe_ensure_login():
+            return
+        client = self._need_xiaoheihe()
+        assert client is not None
+        post_id = self._xiaoheihe_id(input("Post ID or URL: ").strip())
+        if not post_id:
+            print("No post id given.")
+            return
+        print("  1) Comment on the post")
+        print("  2) Reply to a comment")
+        choice = (input("Choose [1]: ").strip() or "1").lower()
+        is_reply = choice in ("2", "r", "reply")
+        reply_id = root_id = target_text = None
+        if is_reply:
+            target = input(
+                "Target comment ID (leave blank to match by full text): "
+            ).strip()
+            if target:
+                reply_id = target
+                root_id = input("Root comment ID (floor comment): ").strip()
+                if not root_id:
+                    print(color.red(
+                        "An explicit reply needs both the target comment ID and "
+                        "the root comment ID."
+                    ))
+                    return
+            else:
+                target_text = input("Target comment full text: ").strip()
+                if not target_text:
+                    print(color.red("Target comment text cannot be empty."))
+                    return
+        text = input("Comment text: ").rstrip("\n")
+        images_raw = input("Image paths (comma-separated, optional): ").strip()
+        images = [p.strip() for p in images_raw.split(",") if p.strip()] if images_raw else []
+        kwargs = {
+            "reply_id": reply_id,
+            "root_id": root_id,
+            "target_text": target_text,
+            "images": images,
+        }
+        try:
+            plan = client.comment(post_id, text, dry_run=True, **kwargs)
+            print(color.cyan("Comment plan:"))
+            print(json.dumps(plan, indent=2, ensure_ascii=False))
+            if input("Submit this comment? [y/N]: ").strip().lower() not in ("y", "yes"):
+                print("Cancelled.")
+                return
+            result = client.comment(post_id, text, dry_run=False, **kwargs)
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe comment failed: {e}"))
+            return
+        self._print_xiaoheihe_write_result(result, f"comment on {post_id}")
+        if isinstance(result, dict) and result.get("accepted"):
+            self._notify_telegram(f"💬 Xiaoheihe: commented on post {post_id}")
+
+    def xiaoheihe_post_write(self) -> None:
+        if not self.xiaoheihe_ensure_login():
+            return
+        client = self._need_xiaoheihe()
+        assert client is not None
+        action = (input("Action (create/edit/delete) [create]: ").strip() or "create").lower()
+        if action not in ("create", "edit", "delete"):
+            print(color.red("Action must be create, edit or delete."))
+            return
+        try:
+            if action == "delete":
+                post_id = self._xiaoheihe_id(input("Post ID or URL: ").strip())
+                if not post_id:
+                    print("No post id given.")
+                    return
+                draft = input("Is this a draft? [y/N]: ").strip().lower() in ("y", "yes")
+                plan = client.delete_post(post_id, draft=draft, dry_run=True)
+                print(color.cyan("Delete plan:"))
+                print(json.dumps(plan, indent=2, ensure_ascii=False))
+                if input("Delete this post? [y/N]: ").strip().lower() not in ("y", "yes"):
+                    print("Cancelled.")
+                    return
+                result = client.delete_post(post_id, draft=draft, dry_run=False)
+                self._print_xiaoheihe_write_result(result, f"post delete {post_id}")
+                return
+            post_id = None
+            if action == "edit":
+                post_id = self._xiaoheihe_id(input("Post ID or URL: ").strip())
+                if not post_id:
+                    print("No post id given.")
+                    return
+            title = input("Title: ").strip()
+            if not title:
+                print(color.red("Post title cannot be empty."))
+                return
+            kind = input("Kind (article/image_text) [article]: ").strip().lower() or "article"
+            if kind not in ("article", "image_text"):
+                print(color.red("Kind must be article or image_text."))
+                return
+            tag_raw = input("Tag/category ID (optional, default article 11): ").strip()
+            tag = int(tag_raw) if tag_raw else None
+            file_path = input(
+                "Content file path (UTF-8 Markdown/HTML, optional): "
+            ).strip() or None
+            text = None
+            if not file_path:
+                text = input("Text (or Markdown; optional with images): ")
+            images_raw = input("Image paths (comma-separated, optional): ").strip()
+            images = [p.strip() for p in images_raw.split(",") if p.strip()] if images_raw else []
+            communities_raw = input(
+                "Communities (comma-separated exact names, max 2, optional): "
+            ).strip()
+            communities = [
+                name.strip() for name in communities_raw.split(",") if name.strip()
+            ] if communities_raw else []
+            hashtags_raw = input(
+                "Hashtags (comma-separated exact names, max 5, optional): "
+            ).strip()
+            hashtags = [
+                name.strip() for name in hashtags_raw.split(",") if name.strip()
+            ] if hashtags_raw else []
+            publish = input(
+                "Publish now (otherwise save as draft)? [y/N]: "
+            ).strip().lower() in ("y", "yes")
+            kwargs = {
+                "post_kind": kind,
+                "tag": tag,
+                "images": images,
+                "communities": communities,
+                "hashtags": hashtags,
+                "publish": publish,
+                "content_file": file_path,
+                "post_id": post_id,
+            }
+            plan = client.write_post(title, text, dry_run=True, **kwargs)
+            print(color.cyan("Post plan:"))
+            print(json.dumps(plan, indent=2, ensure_ascii=False))
+            verb = "Publish" if publish else "Save draft"
+            if input(f"{verb}? [y/N]: ").strip().lower() not in ("y", "yes"):
+                print("Cancelled.")
+                return
+            result = client.write_post(title, text, dry_run=False, **kwargs)
+        except ValueError:
+            print(color.red("Tag must be an integer."))
+            return
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe post {action} failed: {e}"))
+            return
+        self._print_xiaoheihe_write_result(result, f"post {action}")
+        if isinstance(result, dict) and result.get("accepted"):
+            self._notify_telegram(
+                f"📝 Xiaoheihe: post {action} ({result.get('link_id') or '?'})"
+            )
+
+    def xiaoheihe_logout(self) -> None:
+        client = self._need_xiaoheihe()
+        if client is None:
+            return
+        if input("Delete the local Xiaoheihe session? [y/N]: ").strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        try:
+            client.logout()
+        except XiaoheiheError as e:
+            print(color.red(f"Xiaoheihe logout failed: {e}"))
+            return
+        print(color.green("Xiaoheihe local session deleted."))
+
     def run(self) -> None:
         """Main CLI loop"""
         print(color.cyan_bold("  Music Library CLI"))
@@ -1811,14 +2537,15 @@ class CLI:
                     idx = self._select("Select API Mode",
                                        ["YouTube Music", "Yandex Music", "Buildin AI",
                                         "Telegram", "Google Drive", "YouTube Channel",
-                                        "Bilibili Channel"],
+                                        "Bilibili Channel", "Xiaoheihe"],
                                        back_label="Exit")
                     if idx == -1:
                         print("\n" + color.cyan("Goodbye!"))
                         self.running = False
                         break
                     self.mode = ['ytmusic', 'yamusic', 'buildin', 'telegram',
-                                 'gdrive', 'youtube_channel', 'bilibili_channel'][idx]
+                                 'gdrive', 'youtube_channel', 'bilibili_channel',
+                                 'xiaoheihe'][idx]
 
                 # YouTube Music mode
                 elif self.mode == 'ytmusic':
@@ -1880,6 +2607,16 @@ class CLI:
                         self.mode = None
                         continue
                     self._dispatch_bilibili(idx)
+
+                # Xiaoheihe mode
+                elif self.mode == 'xiaoheihe':
+                    idx = self._select("Xiaoheihe",
+                                       self.XIAOHEIHE_MENU,
+                                       back_label="Back")
+                    if idx == -1:
+                        self.mode = None
+                        continue
+                    self._dispatch_xiaoheihe(idx)
 
             except KeyboardInterrupt:
                 print("\n\n" + color.cyan("Goodbye!"))
@@ -2000,6 +2737,26 @@ class CLI:
             self.bilibili_channel_comments_reply,
             self.bilibili_channel_renew,
             self.bilibili_channel_logout,
+        ]
+        cmds[idx]()
+        self._pause()
+
+    def _dispatch_xiaoheihe(self, idx: int) -> None:
+        assert 0 <= idx < len(self.XIAOHEIHE_MENU), f"Invalid Xiaoheihe menu index: {idx}"
+        cmds = [
+            self.xiaoheihe_login,
+            self.xiaoheihe_status,
+            self.xiaoheihe_games,
+            self.xiaoheihe_reviews,
+            self.xiaoheihe_review_get,
+            self.xiaoheihe_review_write,
+            self.xiaoheihe_feed,
+            self.xiaoheihe_profile,
+            self.xiaoheihe_search,
+            self.xiaoheihe_post,
+            self.xiaoheihe_comment,
+            self.xiaoheihe_post_write,
+            self.xiaoheihe_logout,
         ]
         cmds[idx]()
         self._pause()

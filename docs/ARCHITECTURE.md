@@ -15,6 +15,7 @@ main.py
   ├── GoogleDriveClient (src/googledrive.py) ──► Google Drive API (OAuth 2.0, Drive v3)
   ├── YouTubeChannelClient (src/youtube.py) ──► YouTube Data API v3 (OAuth 2.0, channel uploads/playlists)
   ├── BiliupClient (src/biliup.py) ──► biliup CLI (login/upload/edit/list/comments/reply) + Bilibili web stats API
+  ├── XiaoheiheClient (src/xiaoheihe.py) ──► xiaoheihe-cli -f json (browser/QR login, games, reviews, posts, comments)
   ├── TelegramClient  (src/telegram.py) ──►  Telegram Bot API (requests) / MTProto proxy (Telethon)
   │
   └── CLI             (src/cli.py)      curses menu loop, dispatches to all clients
@@ -38,6 +39,7 @@ All runtime paths live in `src/paths.py` and are anchored to `PROJECT_ROOT` (the
 | `BUILDIN_STATE_FILE` | `config/buildin_music.json` |
 | `TELEGRAM_STATE_FILE` | `config/telegram.json` |
 | `BILIUP_COOKIE_FILE` | `config/biliup_cookies.json` |
+| `XIAOHEIHE_SESSION_HOME` | `config/xiaoheihe` |
 | `PLAYLISTS_MAP_FILE` | `data/playlists_map.yaml` |
 | `YAMUSIC_MAP_FILE` | `data/yamusic.yaml` |
 
@@ -57,7 +59,8 @@ All runtime paths live in `src/paths.py` and are anchored to `PROJECT_ROOT` (the
 10. `GoogleDriveClient(google_drive_config, config_path=..., proxy=...)` (src/googledrive.py) reads the `google_drive:` section and the managed `google_drive_token:` block, with the proxy resolved by `_resolve_proxy` like YouTube; **no network access** and no Google-library import until a Drive command is used. Unconfigured → the Drive menu reports it.
 11. `YouTubeChannelClient(youtube_config, config_path=..., proxy=..., fallback_config=google_drive_config)` (src/youtube.py) reads the optional `youtube:` section and managed `youtube_token:` block; it falls back to `google_drive` client credentials and performs **no network access** / Google-library import until a YouTube Channel command runs.
 12. `BiliupClient(biliup_config, config_path=..., proxy=...)` (src/biliup.py) reads the optional `biliup:` section and the biliup cookie file path, with the proxy resolved by `_resolve_proxy` like YouTube; **no subprocess or network calls** until a Bilibili Channel command runs.
-13. `CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user, google_drive=..., youtube_channel=..., bilibili_channel=...)` (src/cli.py) — blocking interactive loop; `KeyboardInterrupt` exits cleanly.
+13. `XiaoheiheClient(xiaoheihe_config, config_path=..., proxy=...)` (src/xiaoheihe.py) reads the optional `xiaoheihe:` section, the project-local session home (`config/xiaoheihe/`) and the binary name; the proxy is resolved by `_resolve_proxy` and exported to the subprocess. **No subprocess or network calls** at startup.
+14. `CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user, google_drive=..., youtube_channel=..., bilibili_channel=..., xiaoheihe=...)` (src/cli.py) — blocking interactive loop; `KeyboardInterrupt` exits cleanly.
 
 Any exception in startup is caught in `main.py:83`, logged with traceback, exit code 1.
 
@@ -113,11 +116,11 @@ Wraps `ytmusicapi.YTMusic` plus yt-dlp. **No import-time side effects.** The dow
 
 ### src/cli.py — `CLI`
 
-Interactive curses menu loop. `self.mode` is `None` / `'ytmusic'` / `'yamusic'` / `'buildin'` / `'telegram'` / `'gdrive'` / `'youtube_channel'` / `'bilibili_channel'`.
+Interactive curses menu loop. `self.mode` is `None` / `'ytmusic'` / `'yamusic'` / `'buildin'` / `'telegram'` / `'gdrive'` / `'youtube_channel'` / `'bilibili_channel'` / `'xiaoheihe'`.
 
 - **`_select(title, items, back_label)`** — full-screen curses menu (`curses.wrapper`): ↑/↓ or j/k navigate, Enter selects, q/esc goes back or quits, 1-N quick-pick. Returns the 0-based index or `-1` for back/quit. Color pairs: cyan title, white rules, green reverse-video selection, yellow footer.
-- **`YT_MENU` / `YA_MENU` / `BUILDIN_MENU` / `TELEGRAM_MENU` / `GOOGLE_DRIVE_MENU` / `YOUTUBE_CHANNEL_MENU`** — class-level label lists; selection index maps directly to the action.
-- **`_dispatch_yt(idx)` / `_dispatch_ya(idx)` / `_dispatch_buildin(idx)` / `_dispatch_telegram(idx)` / `_dispatch_google_drive(idx)` / `_dispatch_youtube_channel(idx)` / `_dispatch_bilibili(idx)`** — index → callable, run, then `_pause()`.
+- **`YT_MENU` / `YA_MENU` / `BUILDIN_MENU` / `TELEGRAM_MENU` / `GOOGLE_DRIVE_MENU` / `YOUTUBE_CHANNEL_MENU` / `BILIBILI_MENU` / `XIAOHEIHE_MENU`** — class-level label lists; selection index maps directly to the action.
+- **`_dispatch_yt(idx)` / `_dispatch_ya(idx)` / `_dispatch_buildin(idx)` / `_dispatch_telegram(idx)` / `_dispatch_google_drive(idx)` / `_dispatch_youtube_channel(idx)` / `_dispatch_bilibili(idx)` / `_dispatch_xiaoheihe(idx)`** — index → callable, run, then `_pause()`.
 - **`_pause()`** — `input("Press Enter to continue...")` so results stay on screen before the next menu appears.
 - `move_tracks()` implements the transfer flow and JSON report; Buildin helpers (login/status/tools/call/logout/export/import) are thin wrappers around `BuildinClient` + `src/buildin_maps.py`; Google Drive helpers (`google_drive_*`) wrap `GoogleDriveClient` and start login on demand, and uploads push a Telegram notification when configured.
 
@@ -302,6 +305,40 @@ transient HTTP/network errors retry with bounded backoff. Comment replies are
 strictly human-in-the-loop in the CLI, with a configurable pause
 (`biliup.reply_delay_seconds`, default 6 s) between consecutive replies.
 
+### src/xiaoheihe.py — `XiaoheiheClient`
+
+Xiaoheihe (小黑盒) integration wrapping the external `xiaoheihe-cli`
+(`https://github.com/AaronZ345/xiaoheihe-cli`) in JSON mode
+(`xiaoheihe-cli -f json <command>`). The upstream CLI is chosen over its MCP
+server (a tool-calling layer for AI assistants, no extra capability) and over
+raw HTTP (the CLI owns browser/QR login, request signing, session storage,
+media uploads and read-back verification). Lazy: no subprocess or network call
+at import or construction. The session is kept project-locally by setting
+`XHH_OPERATOR_HOME=<xiaoheihe.session_home>` (default `config/xiaoheihe/`,
+gitignored, mode 0700/0600); the CLI's own default user-wide session directory
+is bypassed unless `session_home` points there. All commands run with cwd
+anchored to `PROJECT_ROOT`; writes run a `--dry-run` preview first in the CLI
+handler and require confirmation.
+
+| Method | Purpose |
+|--------|---------|
+| `configured` / `binary_found` / `is_authorized()` / `status()` | Local state only: `xiaoheihe-cli` discovery, `session.json` presence + user id (never exposes cookies), session path, timeout/proxy |
+| `login(method, browser, cookie_file, timeout, qr_file)` / `logout()` / `auth_status(offline)` | Interactive browser/QR/cookie-file login (stderr progress inherited); delete local session; `auth status [--offline]` |
+| `games(offset, limit, query)` | `games` — personal game records |
+| `reviews(platform, offset, limit, summary)` / `review(appid)` | `review list` / `review get` — personal scores and review text |
+| `write_review(appid, score, content, edit, dry_run)` / `delete_review(appid, dry_run)` | `review create`/`edit`/`delete`; returns upstream `accepted`/`verified` receipt |
+| `feed(offset, limit)` / `profile(limit)` | `feed` / `profile` — home feed and own profile + posts |
+| `search(keyword, kind, offset, limit)` | `search` — post / game / topic / user |
+| `post(post_id, offset, limit)` / `comments(post_id, sort, offset, limit)` / `posts(offset, limit)` | `post get` / `comment list` / `post list` |
+| `comment(post_id, text, reply_id, root_id, target_text, images, dry_run)` | `comment create`/`reply` (text, images, explicit IDs or unique-text targeting) |
+| `write_post(title, content, post_kind, tag, images, communities, hashtags, publish, dry_run, content_file, post_id)` / `delete_post(post_id, dry_run, draft)` | `post create`/`edit`/`delete` (draft unless `publish=True`) |
+
+Errors from the CLI's `{"ok": false, "error": {"code", "message"}}` envelope are
+turned into `XiaoheiheError(code, exit_code)` with hints for `auth`, `captcha`,
+`rate_limit` and `network`. Proxy follows `_resolve_proxy` (`xiaoheihe.proxy` /
+system proxy / `--no-proxy` / `--proxy-port`) and is exported to the subprocess
+as `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (cleared when direct).
+
 ### src/telegram.py — `TelegramClient`
 
 Telegram client with **two transports behind one API**, used for both
@@ -411,11 +448,14 @@ are independent: different session files, separate connections.
 ### 12. Bilibili channel via biliup
 `CLI.bilibili_channel_login` → `BiliupClient.login` opens the TV-app confirmation page in the desktop browser (`passport.bilibili.com/x/passport-tv-login/qrcode/auth_code` then polling `qrcode/poll`; 86039 pending, 86090 scanned/pending, 86038 expired) and writes a biliup `LoginInfo` JSON (`platform: BiliTV`) with mode 0600. `bilibili_channel_upload_video` → `upload_video` validates metadata (with optional sidecar defaults), then runs `biliup upload --title … --desc … --tag … --tid … --cover … --copyright … --submit app|web <video>`; output/progress is inherited from the terminal and a Telegram notification is sent on success. `bilibili_channel_update_video` → `biliup edit <BV…>`; `list_videos` → `biliup list` parsed TSV; `comments` / `reply` → `biliup comments` / `reply [--execute]`; `renew` → `biliup renew`. Stats: `user_info` calls `/x/web-interface/nav` with the cookie header, `user_stats` calls `/x/relation/stat`, `video_info`/`recent_video_stats` call `/x/web-interface/view?bvid=…`. The comment-reply command prints numbered comments, asks for one reply at a time, requires `[y/N]` confirmation, and sleeps `reply_delay_seconds` between sends. Logout deletes the local cookie file.
 
+### 13. Xiaoheihe via xiaoheihe-cli
+`CLI.xiaoheihe_login` → `XiaoheiheClient.login` runs `xiaoheihe-cli -f json login` with method-specific flags (`--browser` + optional browser name, plain `login` for QR, or `--cookie-file <path>`), inherits stderr so browser/QR prompts are visible, and stores the session under `config/xiaoheihe/session.json` via `XHH_OPERATOR_HOME`. Read commands (`games`, `review list/get`, `feed`, `profile`, `search`, `post get`, `comment list`) and writes (`review create/edit/delete`, `comment create/reply`, `post create/edit/delete`) map to the corresponding JSON CLI subcommands; the CLI handler previews every write with `--dry-run` and asks `[y/N]` before the real call. Post IDs/URLs are normalized (`.../link/<id>` → `<id>`). Replies target a comment either by explicit `reply-id` + `root-id` or by unique full comment text (`--target-text`). The result keeps the upstream `accepted`/`verified` distinction; a missing read-back verification is reported as a warning and never retried automatically. Successful writes send a Telegram notification when configured. Logout deletes the local session via `xiaoheihe-cli -f json logout`.
+
 ## File schemas
 
 | File | Written by | Schema |
 |------|-----------|--------|
-| `config/config.yaml` | user (+ app for `buildin.auth` / `ytmusic.auth` / `google_drive_token.auth` / `youtube_token.auth`) | `yamusic_token`; optional `ytmusic_download_dir: <path>` (YT output root, relative to repo root, default `downloads`), optional `ytmusic:` (`proxy: <url> | system | false` — absent means auto-detect the system proxy, plus the managed `auth` block with the YouTube browser headers), optional `buildin:` (`mcp_url`, managed `auth` with `{access_token, refresh_token, expires_at, client_id, client_secret?, resource, token_endpoint}`), optional `google_drive:` (`client_id`, `client_secret`, `folder`, optional `scopes`, `credentials_file`) plus the managed `google_drive_token:` block (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account}`), optional `telegram:` (`token`, `transport: bot-api | mtproto`, `api_id`, `api_hash`, `phone`, `chats`, `api_base`, `proxy: false | system | <url>`, `proxy_url`, `mtproto: {host, port, secret}`), optional `youtube:` (`client_id`/`client_secret` optional fallback to `google_drive`, `default_privacy`, `category_id`, `scopes`, `credentials_file`, `proxy`) plus managed `youtube_token:` (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account, channel_id}`), optional `biliup:` (`binary`, `cookies`, `default_tid`, `default_copyright`, `submit`, `reply_delay_seconds`, `timeout`, `proxy`); mode 0600; gitignored |
+| `config/config.yaml` | user (+ app for `buildin.auth` / `ytmusic.auth` / `google_drive_token.auth` / `youtube_token.auth`) | `yamusic_token`; optional `ytmusic_download_dir: <path>` (YT output root, relative to repo root, default `downloads`), optional `ytmusic:` (`proxy: <url> | system | false` — absent means auto-detect the system proxy, plus the managed `auth` block with the YouTube browser headers), optional `buildin:` (`mcp_url`, managed `auth` with `{access_token, refresh_token, expires_at, client_id, client_secret?, resource, token_endpoint}`), optional `google_drive:` (`client_id`, `client_secret`, `folder`, optional `scopes`, `credentials_file`) plus the managed `google_drive_token:` block (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account}`), optional `telegram:` (`token`, `transport: bot-api | mtproto`, `api_id`, `api_hash`, `phone`, `chats`, `api_base`, `proxy: false | system | <url>`, `proxy_url`, `mtproto: {host, port, secret}`), optional `youtube:` (`client_id`/`client_secret` optional fallback to `google_drive`, `default_privacy`, `category_id`, `scopes`, `credentials_file`, `proxy`) plus managed `youtube_token:` (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account, channel_id}`), optional `biliup:` (`binary`, `cookies`, `default_tid`, `default_copyright`, `submit`, `reply_delay_seconds`, `timeout`, `proxy`), optional `xiaoheihe:` (`binary` default `xiaoheihe-cli`, `session_home` default `config/xiaoheihe`, `timeout` default 120, `login_timeout` default 300, `proxy`); mode 0600; gitignored |
 | `config/ex_config.yaml` | repo | template for the above |
 | `config/browser.json` | `ytmusicapi browser --file config/browser.json` (optional) | legacy ytmusicapi headers-auth file (live cookies; sensitive); used only when `ytmusic.auth` is absent |
 | `config/buildin_music.json` | Buildin menu 6 | `{page_id, database_id}` cache for the `Music Library` page and `Playlists` database; gitignored |
@@ -423,6 +463,7 @@ are independent: different session files, separate connections.
 | `config/telegram_mtproto.session` | MTProto transport | Telethon SQLite session (auth key + DC); created on first connect; gitignored |
 | `config/telegram_user.session` | Telegram menu → User: log in | Telethon SQLite session for the **user account** (Saved Messages); gitignored |
 | `config/biliup_cookies.json` | Bilibili menu → Log in (browser link; or manual `biliup login`) | biliup `LoginInfo` JSON: `cookie_info.cookies` (SESSDATA/bili_jct/…), `token_info` (mid/tokens), `sso`, `platform: BiliTV`; live session, mode 0600, gitignored |
+| `config/xiaoheihe/session.json` | Xiaoheihe menu → Log in (via `xiaoheihe-cli`) | `xiaoheihe-cli` session: `{user_id, cookies: [{name, value, domain, path, secure}]}`; live session, dir 0700 / file 0600, gitignored |
 | `data/playlists_map.yaml` | YT menu 5 / user | `Title: {id: PLxxxx, artists: [..]}` |
 | `data/playlists_map_updated.yaml` | YT menu 5 | same schema; staging copy produced by the update command |
 | `data/yamusic.yaml` | Ya menu 4 / user | `Title: {kind: 1084, artists: [..]}` |
@@ -445,6 +486,7 @@ All YAML in the repo uses UTF-8 with `allow_unicode=True` (Cyrillic/Georgian tit
 - **Google Drive API** (`google-api-python-client` + `google-auth-oauthlib`): optional; OAuth 2.0 Desktop-app client, scope `https://www.googleapis.com/auth/drive` by default, token in `config/config.yaml` (`google_drive_token`). Only used when a Drive command is invoked. Drive traffic uses the same resolved route as YouTube (`main._resolve_proxy` → `google_drive.proxy` / system proxy / `--no-proxy` / `--proxy-port`), passed explicitly to `httplib2` (HTTP, SOCKS4 or SOCKS5); the token-revoke POST uses the same proxy.
 - **YouTube Data API v3** (`google-api-python-client` + `google-auth-oauthlib`): optional; reuses the Google OAuth Desktop-app client (Google Cloud project with YouTube Data API v3 enabled and `youtube.upload`/`youtube` scopes on the consent screen), token in `youtube_token`. Only used when a YouTube Channel command is invoked. Same proxy mechanism as Drive; quota is 10,000 units/day by default (1600 per upload).
 - **biliup CLI** (`https://github.com/biliup/biliup`, external binary): optional; used for Bilibili renew/upload/edit/list/show/comments/reply; login is an in-app English browser-link flow (TV-app auth/poll). Install the release binary (`biliupR-v*-x86_64-linux.tar.xz`) or `npm i -g @biliup/cli`, or point `biliup.binary` at it. Session cookies live in `config/biliup_cookies.json` (written by the English browser-link login or `biliup login`, mode 0600, gitignored). Statistics use `requests` against public endpoints `/x/web-interface/nav`, `/x/relation/stat`, `/x/web-interface/view`. Proxy follows `_resolve_proxy` (`biliup.proxy` / system proxy / `--no-proxy` / `--proxy-port`) and is passed to biliup as `-p` and to web requests. `bilibili-api-python` (`Nemo2011/bilibili-api`) is deliberately not used — it was shut down permanently in 2026.
+- **xiaoheihe-cli** (`https://github.com/AaronZ345/xiaoheihe-cli`, external CLI): optional; install with `uv tool install git+https://github.com/AaronZ345/xiaoheihe-cli.git` (Python ≥3.11; not on PyPI) or point `xiaoheihe.binary` at it. Used through its JSON CLI mode (`xiaoheihe-cli -f json <command>`) for login, personal games/reviews, community feed/search/posts/comments, review writes, post draft/publish/edit/delete. Session cookies live in `config/xiaoheihe/session.json` (via `XHH_OPERATOR_HOME`; dir 0700 / file 0600, gitignored). Its MCP server (`xiaoheihe-cli mcp`) and REST server (`xiaoheihe-cli api`) are deliberately not used — the app is a deterministic CLI, not an LLM/remote client. Proxy follows `_resolve_proxy` (`xiaoheihe.proxy` / system proxy / `--no-proxy` / `--proxy-port`) and is exported to the subprocess as `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`.
 
 ## Known issues / tech debt
 

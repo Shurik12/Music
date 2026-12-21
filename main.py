@@ -17,6 +17,7 @@ from src import (
     GoogleDriveClient,
     YouTubeChannelClient,
     BiliupClient,
+    XiaoheiheClient,
     CLI
 )
 from src.buildin import DEFAULT_MCP_URL
@@ -37,8 +38,8 @@ def _resolve_proxy(section: Dict, args, key: str = "ytmusic") -> Optional[str]:
     explicitly, or `false`/empty to force a direct connection (useful when a
     transparent DPI-bypass such as zapret is in use and the system proxy should
     be ignored). `None` means a direct connection. Used for `ytmusic`,
-    `google_drive`, `youtube` and `biliup`; Yandex Music always connects
-    directly.
+    `google_drive`, `youtube`, `biliup` and `xiaoheihe`; Yandex Music always
+    connects directly.
     """
     if args.no_proxy:
         return None
@@ -219,11 +220,34 @@ def main() -> None:
              else "biliup not found / not configured"),
         )
 
+        # Xiaoheihe via the external xiaoheihe-cli (JSON CLI mode, no MCP).
+        # Lazy: no subprocess/network calls until a Xiaoheihe menu action runs.
+        xiaoheihe_config = config.get("xiaoheihe") or {}
+        if not isinstance(xiaoheihe_config, dict):
+            raise ValueError("config 'xiaoheihe' section must be a mapping")
+        xiaoheihe_proxy = _resolve_proxy(xiaoheihe_config, args, "xiaoheihe")
+        logger.info(
+            "Xiaoheihe proxy: %s",
+            xiaoheihe_proxy or "none (direct connection)",
+        )
+        xiaoheihe_client = XiaoheiheClient(
+            xiaoheihe_config,
+            config_path=paths.resolve_config(args.config),
+            proxy=xiaoheihe_proxy,
+        )
+        logger.info(
+            "Xiaoheihe: %s",
+            "authorized" if xiaoheihe_client.is_authorized() else
+            ("xiaoheihe-cli found, login required" if xiaoheihe_client.configured
+             else "xiaoheihe-cli not found / not configured"),
+        )
+
         # Start CLI interface
         cli = CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user,
                   google_drive=google_drive,
                   youtube_channel=youtube_channel,
-                  bilibili_channel=biliup_client)
+                  bilibili_channel=biliup_client,
+                  xiaoheihe=xiaoheihe_client)
         cli.run()
         
         logger.info("Transfer completed successfully")
