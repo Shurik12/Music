@@ -1,6 +1,9 @@
+from __future__ import annotations
+
 import json
 import os
 import re
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -50,16 +53,18 @@ class CLI:
         "Export maps",
         "Import maps",
     ]
-    TELEGRAM_MENU = [
-        "Status",
+    TELEGRAM_BOT_MENU = [
+        "Status (bot identity)",
         "Send test message",
         "Broadcast message",
         "Allow users (whitelist)",
         "Start command listener",
-        "User: status (account session)",
-        "User: log in (code or QR)",
-        "User: Saved Messages",
-        "User: log out",
+    ]
+    TELEGRAM_USER_MENU = [
+        "Status (account session)",
+        "Log in (code or QR)",
+        "Saved Messages",
+        "Log out",
     ]
     GOOGLE_DRIVE_MENU = [
         "Log in",
@@ -127,7 +132,7 @@ class CLI:
         self.bilibili_channel = bilibili_channel
         self.xiaoheihe = xiaoheihe
         self.running = True
-        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram', 'gdrive', 'youtube_channel', 'bilibili_channel' or 'xiaoheihe'
+        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram_bot', 'telegram_user', 'gdrive', 'youtube_channel', 'bilibili_channel' or 'xiaoheihe'
 
     @staticmethod
     def _select(title: str, items: list[str],
@@ -492,9 +497,9 @@ class CLI:
         self._notify_telegram(message)
 
     def _need_telegram(self) -> Optional[TelegramClient]:
-        """Return the Telegram client, or None with a message if unconfigured."""
+        """Return the Telegram bot client, or None with a message if unconfigured."""
         if self.telegram is None:
-            print(color.red("Telegram is not configured (no telegram.token in config/config.yaml)."))
+            print(color.red("Telegram Bot is not configured (no telegram.token in config/config.yaml)."))
             return None
         return self.telegram
 
@@ -510,6 +515,7 @@ class CLI:
         if not info["configured"]:
             print(color.red("Not configured (missing token)."))
             return
+        print(color.cyan("Telegram Bot (Bot API)"))
         print(f"  Bot:        {color.cyan('@' + (info.get('bot_username') or 'unknown'))}")
         if info.get("transport") == "mtproto":
             print(f"  Transport:  {color.cyan('MTProto')} via {info['endpoint']}")
@@ -582,24 +588,78 @@ class CLI:
         tg = self._need_telegram()
         if tg is None:
             return
-        print(color.cyan("Starting Telegram command listener (Ctrl+C to stop)…"))
+        if not tg.token:
+            print(color.red("Telegram Bot is not configured (no telegram.token in config/config.yaml)."))
+            return
+        bot_name = None
+        try:
+            bot_name = tg.status().get("bot_username")
+        except TelegramError:
+            pass
+        print(color.cyan("Starting Telegram Bot command listener (Ctrl+C to stop)…"))
+        print(color.yellow("Interact here in the terminal (type /help) or in the Telegram app."))
+        if bot_name:
+            print(color.yellow(f"Telegram: https://t.me/{bot_name} — send /help there too."))
         print(color.yellow("Commands run here block until each finishes; long downloads take a while."))
         handler = create_handler(self.yamusic, self.ytmusic, self.buildin, tg)
+        stop_event = threading.Event()
+        poll_error = []
+
+        def echo(line: str) -> None:
+            print(color.cyan(f"[telegram] {line}"), flush=True)
+
+        def poll_loop() -> None:
+            try:
+                tg.run_commands(
+                    handler,
+                    echo=echo,
+                    stop_event=stop_event,
+                    poll_timeout=1,
+                )
+            except Exception as e:  # report and let the prompt stop
+                poll_error.append(e)
+                print(color.red(f"Telegram listener error: {e}"), flush=True)
+
+        poller = threading.Thread(target=poll_loop, name="telegram-poll", daemon=True)
+        poller.start()
+        print(color.yellow("Type /help for bot commands, /quit or Ctrl+C to stop the listener."))
         try:
-            tg.run_commands(handler)
-        except TelegramError as e:
-            print(color.red(f"Listener stopped: {e}"))
-        except KeyboardInterrupt:
+            while poller.is_alive():
+                try:
+                    line = input(color.green("bot> ")).strip()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    break
+                if not line:
+                    continue
+                if line.lower() in ("/quit", "/exit", "quit", "exit"):
+                    break
+                try:
+                    reply = handler.dispatch_local(line)
+                except Exception as e:
+                    print(color.red(f"Error: {e}"))
+                    continue
+                if reply:
+                    print(reply, flush=True)
+        finally:
+            stop_event.set()
+            tg.stop_listener()
+            poller.join(timeout=5)
+            if poller.is_alive():
+                print(color.yellow("Telegram poller is still stopping in the background."))
+        if poll_error:
+            print(color.red(f"Listener stopped: {poll_error[0]}"))
+        else:
             print(color.cyan("\nListener stopped."))
 
     # ------------------------------------------------- Telegram user account
     def _need_telegram_user(self) -> Optional[TelegramUserClient]:
         """Return the user-account client, or None with a message if unusable."""
         if self.telegram_user is None:
-            print(color.red("Telegram user session is not configured (no telegram.api_id/api_hash)."))
+            print(color.red("Telegram User Account is not configured (no telegram.api_id/api_hash)."))
             return None
         if not self.telegram_user.configured:
-            print(color.red("Telegram user session needs telegram.api_id and telegram.api_hash (my.telegram.org)."))
+            print(color.red("Telegram User Account needs telegram.api_id and telegram.api_hash (my.telegram.org)."))
             return None
         return self.telegram_user
 
@@ -612,6 +672,7 @@ class CLI:
         except TelegramError as e:
             print(color.red(f"User session status failed: {e}"))
             return
+        print(color.cyan("Telegram User Account (API session)"))
         print(f"  Session:    {info['session']}")
         phone = info["phone"] or color.yellow("(not set — you will be asked at login)")
         print(f"  Phone:      {phone}")
@@ -621,7 +682,7 @@ class CLI:
                 who += f" (@{info['username']})"
             print(f"  Account:    {color.cyan(who)}  id {info.get('id')}")
         else:
-            print(f"  Account:    {color.yellow('not logged in — run User: log in')}")
+            print(f"  Account:    {color.yellow('not logged in — run Log in')}")
         if info.get("error"):
             print(color.yellow(f"  Note: {info['error']}"))
 
@@ -2536,16 +2597,18 @@ class CLI:
                 if self.mode is None:
                     idx = self._select("Select API Mode",
                                        ["YouTube Music", "Yandex Music", "Buildin AI",
-                                        "Telegram", "Google Drive", "YouTube Channel",
+                                        "Telegram Bot (Bot API)",
+                                        "Telegram User Account (API)",
+                                        "Google Drive", "YouTube Channel",
                                         "Bilibili Channel", "Xiaoheihe"],
                                        back_label="Exit")
                     if idx == -1:
                         print("\n" + color.cyan("Goodbye!"))
                         self.running = False
                         break
-                    self.mode = ['ytmusic', 'yamusic', 'buildin', 'telegram',
-                                 'gdrive', 'youtube_channel', 'bilibili_channel',
-                                 'xiaoheihe'][idx]
+                    self.mode = ['ytmusic', 'yamusic', 'buildin', 'telegram_bot',
+                                 'telegram_user', 'gdrive', 'youtube_channel',
+                                 'bilibili_channel', 'xiaoheihe'][idx]
 
                 # YouTube Music mode
                 elif self.mode == 'ytmusic':
@@ -2571,13 +2634,23 @@ class CLI:
                         continue
                     self._dispatch_buildin(idx)
 
-                # Telegram mode
-                elif self.mode == 'telegram':
-                    idx = self._select("Telegram", self.TELEGRAM_MENU, back_label="Back")
+                # Telegram Bot mode (Bot API)
+                elif self.mode == 'telegram_bot':
+                    idx = self._select("Telegram Bot (Bot API)",
+                                       self.TELEGRAM_BOT_MENU, back_label="Back")
                     if idx == -1:
                         self.mode = None
                         continue
-                    self._dispatch_telegram(idx)
+                    self._dispatch_telegram_bot(idx)
+
+                # Telegram User Account mode (MTProto user API)
+                elif self.mode == 'telegram_user':
+                    idx = self._select("Telegram User Account (API)",
+                                       self.TELEGRAM_USER_MENU, back_label="Back")
+                    if idx == -1:
+                        self.mode = None
+                        continue
+                    self._dispatch_telegram_user(idx)
 
                 # Google Drive mode
                 elif self.mode == 'gdrive':
@@ -2678,14 +2751,21 @@ class CLI:
         cmds[idx]()
         self._pause()
 
-    def _dispatch_telegram(self, idx: int) -> None:
-        assert 0 <= idx < len(self.TELEGRAM_MENU), f"Invalid Telegram menu index: {idx}"
+    def _dispatch_telegram_bot(self, idx: int) -> None:
+        assert 0 <= idx < len(self.TELEGRAM_BOT_MENU), f"Invalid Telegram bot menu index: {idx}"
         cmds = [
             self.telegram_status,
             self.telegram_test,
             self.telegram_broadcast,
             self.telegram_allow,
             self.telegram_listen,
+        ]
+        cmds[idx]()
+        self._pause()
+
+    def _dispatch_telegram_user(self, idx: int) -> None:
+        assert 0 <= idx < len(self.TELEGRAM_USER_MENU), f"Invalid Telegram user menu index: {idx}"
+        cmds = [
             self.telegram_user_status,
             self.telegram_user_login,
             self.telegram_saved,

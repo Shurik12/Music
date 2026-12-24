@@ -124,7 +124,7 @@ Full command reference with implementation mapping: **docs/COMMANDS.md**.
 | Xiaoheihe auth / binary / session / proxy | `src/xiaoheihe.py` (`_binary_path`, `_env`, `_run_json`, `login`, `logout`, `auth_status`); config key `xiaoheihe`, session home `config/xiaoheihe` (`paths.XIAOHEIHE_SESSION_HOME`) |
 | New Telegram command | `src/telegram_commands.py` (`_TelegramDispatch.cmd_*` + the `dispatch` table) |
 | Telegram **user-account** action (Saved Messages, dialogs) | `src/telegram_user.py` (`TelegramUserClient`) + a `telegram_user_*` handler in `src/cli.py` |
-| Telegram transport / auth / notify | `src/telegram.py` (`TelegramClient`); CLI UI in `src/cli.py` (`TELEGRAM_MENU`, `telegram_*`, `_notify_telegram`) |
+| Telegram transport / auth / notify | `src/telegram.py` (`TelegramClient`); CLI UI in `src/cli.py` (`TELEGRAM_BOT_MENU`, `TELEGRAM_USER_MENU`, `telegram_*`, `_notify_telegram`) |
 | Change Buildin map fields/format | `src/buildin_maps.py` (`_record_properties`, `_records_to_maps`, `_parse_artists`) + README database-schema section |
 | Change playlist matching rules | `distribute_tracks` (src/ytmusic.py:389) for YT, `sync_playlists_from_yaml` (src/yamusic.py:193) for Ya |
 
