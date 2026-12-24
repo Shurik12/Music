@@ -99,7 +99,7 @@ Full command reference with implementation mapping: **docs/COMMANDS.md**.
 - Buildin OAuth tokens live in `config/config.yaml` (`buildin.auth`); Buildin menu `5` (Log out) removes them from that block.
 - `config/buildin_music.json` only holds Buildin page/database IDs (no secrets) but is local state; keep it gitignored.
 - `config/telegram.json` holds the Telegram chat allow-list and captured chat ids (no secret, but local state); keep it gitignored. The bot token lives in `config/config.yaml` (`telegram.token`, gitignored) — never print or commit it. `TELEGRAM_BOT_TOKEN` overrides it for scripts/tests.
-- `config/telegram_user.session` holds a **user-account** Telegram authorization (equivalent to a logged-in client — full account access). Keep it gitignored; `Telegram menu → User: log out` revokes it on Telegram's side and deletes the file.
+- `config/telegram_user.session` holds a **user-account** Telegram authorization (equivalent to a logged-in client — full account access). Keep it gitignored; `Telegram User Account (API) → Log out` revokes it on Telegram's side and deletes the file.
 - Do not add real tokens/cookies to `config/ex_config.yaml` or any tracked file.
 - `downloads/`, `logs/`, `__pycache__/`, `.venv/`, `config/config.yaml`, `config/browser.json`, `config/buildin_music.json`, `config/telegram.json`, `config/biliup_cookies.json`, `config/xiaoheihe/`, `config/telegram_mtproto.session*` and `config/telegram_user.session*` are gitignored — don't force-add them.
 

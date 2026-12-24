@@ -6,9 +6,10 @@ closure over the live clients and returns the callable the ``TelegramClient``
 poll loop expects: ``handler(update, text) -> Optional[str]`` (reply text, or
 None to send nothing).
 
-Commands run on the polling thread. Long operations (downloads, transfers)
-block the loop — by design for a personal single-user bot; each command sends a
-start message and a result message back to the chat.
+Commands run through a dispatcher shared by the Telegram poll loop and the
+local CLI prompt. A lock serialises them; long operations (downloads,
+transfers) block until finished and send a start message and a result message
+back to the chat (or print them to the terminal for local command calls).
 """
 
 from __future__ import annotations
@@ -218,7 +219,6 @@ class _TelegramDispatch:
                 "from": {"id": None},
                 "text": text,
             },
-            "_local": True,
         }
         return self.dispatch(update, text)
 

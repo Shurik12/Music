@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -21,6 +22,8 @@ from .xiaoheihe import XiaoheiheClient, XiaoheiheError
 from .telegram import TelegramClient, TelegramError
 from .telegram_user import TelegramUserClient
 from .telegram_commands import create_handler
+
+logger = logging.getLogger(__name__)
 
 
 class CLI:
@@ -591,25 +594,25 @@ class CLI:
         if not tg.token:
             print(color.red("Telegram Bot is not configured (no telegram.token in config/config.yaml)."))
             return
-        bot_name = None
-        try:
-            bot_name = tg.status().get("bot_username")
-        except TelegramError:
-            pass
         print(color.cyan("Starting Telegram Bot command listener (Ctrl+C to stop)…"))
         print(color.yellow("Interact here in the terminal (type /help) or in the Telegram app."))
-        if bot_name:
-            print(color.yellow(f"Telegram: https://t.me/{bot_name} — send /help there too."))
         print(color.yellow("Commands run here block until each finishes; long downloads take a while."))
         handler = create_handler(self.yamusic, self.ytmusic, self.buildin, tg)
         stop_event = threading.Event()
-        poll_error = []
+        poll_error: list[BaseException] = []
 
         def echo(line: str) -> None:
             print(color.cyan(f"[telegram] {line}"), flush=True)
 
         def poll_loop() -> None:
             try:
+                try:
+                    info = tg.status()
+                    name = info.get("bot_username")
+                    if name:
+                        echo(f"Telegram: https://t.me/{name} — send /help there too.")
+                except TelegramError:
+                    pass
                 tg.run_commands(
                     handler,
                     echo=echo,
@@ -617,6 +620,7 @@ class CLI:
                     poll_timeout=1,
                 )
             except Exception as e:  # report and let the prompt stop
+                logger.exception("Telegram listener crashed")
                 poll_error.append(e)
                 print(color.red(f"Telegram listener error: {e}"), flush=True)
 
@@ -636,6 +640,9 @@ class CLI:
                     break
                 try:
                     reply = handler.dispatch_local(line)
+                except KeyboardInterrupt:
+                    print()
+                    break
                 except Exception as e:
                     print(color.red(f"Error: {e}"))
                     continue
