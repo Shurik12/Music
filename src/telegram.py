@@ -384,12 +384,14 @@ class TelegramClient:
             )
         return f"{self.api_base}/bot{self.token}/{method}"
 
-    def _call(self, method: str, **params: Any) -> Any:
+    def _call(self, method: str, _http_timeout: Optional[float] = None,
+              **params: Any) -> Any:
         """Call a Bot API method and return the ``result`` payload."""
+        http_timeout = _http_timeout or REQUEST_TIMEOUT
         last_error = ""
         try:
             resp = self.http.post(
-                self._url(method), data=params, timeout=REQUEST_TIMEOUT
+                self._url(method), data=params, timeout=http_timeout
             )
         except requests.RequestException as e:
             raise TelegramError(f"Telegram {method} request failed: {e}") from e
@@ -399,7 +401,7 @@ class TelegramClient:
             retry = resp.json().get("parameters", {}).get("retry_after", 3)
             time.sleep(retry + 1)
             resp = self.http.post(
-                self._url(method), data=params, timeout=REQUEST_TIMEOUT
+                self._url(method), data=params, timeout=http_timeout
             )
 
         try:
@@ -415,7 +417,7 @@ class TelegramClient:
                 retry = data.get("parameters", {}).get("retry_after", 3)
                 time.sleep(retry + 1)
                 resp = self.http.post(
-                    self._url(method), data=params, timeout=REQUEST_TIMEOUT
+                    self._url(method), data=params, timeout=http_timeout
                 )
                 data = resp.json()
                 if not data.get("ok"):
@@ -520,12 +522,15 @@ class TelegramClient:
 
     # ------------------------------------------------------------------ listen
     def _get_updates(self, offset: int,
-                     handler: Callable[[Dict[str, Any]], Optional[str]]) -> int:
+                     handler: Callable[[Dict[str, Any]], Optional[str]],
+                     echo: Optional[Callable[[str], None]] = None,
+                     poll_timeout: float = POLL_TIMEOUT) -> int:
         """Pull one batch of updates, dispatch each, return the next offset."""
         result = self._call(
             "getUpdates",
+            _http_timeout=poll_timeout + 10,
             offset=offset,
-            timeout=POLL_TIMEOUT,
+            timeout=poll_timeout,
             allowed_updates=["message"],
         )
         for update in result or []:
@@ -538,65 +543,60 @@ class TelegramClient:
             user = update["message"].get("from", {})
             user_id = user.get("id")
             from_id = user_id
+            if not self.chats:
+                self.add_chat(chat["id"])
+                if echo:
+                    echo(f"Chat {chat['id']} registered for notifications.")
             if from_id is not None and not self.is_authorized(from_id):
                 self.send_message(chat["id"], "You are not authorized to use this bot.")
                 continue
+            if echo:
+                echo(f"← {text}")
             reply = handler(update, text)
             if reply:
                 self.send_message(chat["id"], reply)
+                if echo:
+                    echo(f"→ {reply}")
         return offset
 
     def run_commands(
         self,
         handler: Callable[[Dict[str, Any], str], Optional[str]],
+        echo: Optional[Callable[[str], None]] = None,
+        stop_event: Optional[threading.Event] = None,
+        poll_timeout: float = POLL_TIMEOUT,
     ) -> None:
-        """Blocking command loop. ``handler`` returns reply text (or None)."""
+        """Blocking command loop. ``handler`` returns reply text (or None).
+
+        ``echo`` is an optional callback that receives a short terminal trace
+        of incoming messages, registered chats and sent replies. ``stop_event``
+        lets another thread stop the Bot API poll loop cleanly.
+        """
         if not self.token:
             raise TelegramError("Telegram token is not configured")
         if self._mtproto:
-            self._run_mtproto_commands(handler)
+            self._run_mtproto_commands(handler, echo, stop_event)
             return
-        # If no chat is known yet, capture the first one that contacts us so
-        # broadcast() has somewhere to send.
-        if not self.chats:
-            self._capture_first_chat()
-
         offset = 0
-        while True:
+        while stop_event is None or not stop_event.is_set():
             try:
-                offset = self._get_updates(offset, handler)
+                offset = self._get_updates(offset, handler, echo, poll_timeout)
             except KeyboardInterrupt:
                 logger.info("Telegram poll loop stopped by user")
                 return
             except TelegramError as e:
+                if stop_event is not None and stop_event.is_set():
+                    return
                 # Transient failures (network, 502 from Telegram, proxy down)
                 # should not kill the loop — back off and retry.
                 logger.warning("Telegram poll error: %s (retrying in 3s)", e)
                 time.sleep(3)
 
-    def _capture_first_chat(self) -> None:
-        """Wait for the first message so a chat id is known for broadcasting."""
-        logger.info("No Telegram chat configured; waiting for the first message...")
-        try:
-            result = self._call("getUpdates", offset=0, timeout=10,
-                                allowed_updates=["message"])
-        except TelegramError as e:
-            logger.warning("Could not capture first Telegram chat: %s", e)
-            return
-        for update in result or []:
-            chat = update.get("message", {}).get("chat")
-            if chat and chat["id"] not in self.chats:
-                self.add_chat(chat["id"])
-                self.send_message(
-                    chat["id"],
-                    f"✅ Music bot connected. Chat {chat['id']} registered — "
-                    "you can now send /help",
-                )
-                break
-
     def _run_mtproto_commands(
         self,
         handler: Callable[[Dict[str, Any], str], Optional[str]],
+        echo: Optional[Callable[[str], None]] = None,
+        stop_event: Optional[threading.Event] = None,
     ) -> None:
         """Event-driven command loop for the MTProto transport."""
         try:
@@ -606,6 +606,8 @@ class TelegramClient:
         client = self._ensure_tg()
 
         async def on_message(event) -> None:
+            if stop_event is not None and stop_event.is_set():
+                return
             text = event.raw_text or ""
             if not text:
                 return
@@ -619,11 +621,15 @@ class TelegramClient:
                     f"✅ Music bot connected. Chat {chat_id} registered — "
                     "you can now send /help",
                 )
+                if echo:
+                    echo(f"Chat {chat_id} registered for notifications.")
             if user_id is not None and not self.is_authorized(user_id):
                 await client.send_message(
                     chat_id, "You are not authorized to use this bot."
                 )
                 return
+            if echo:
+                echo(f"← {text}")
             # The command layer expects a Bot API update shape.
             update = {
                 "message": {
@@ -640,6 +646,8 @@ class TelegramClient:
                 await client.send_message(
                     chat_id, str(reply)[:4096], link_preview=False
                 )
+                if echo:
+                    echo(f"→ {reply}")
 
         client.add_event_handler(on_message, events.NewMessage(incoming=True))
         logger.info("Telegram MTProto listener started (%s)", self.endpoint)
@@ -653,6 +661,15 @@ class TelegramClient:
                 self._run(client.disconnect(), timeout=10)
             except TelegramError:
                 pass
+
+    def stop_listener(self) -> None:
+        """Best-effort disconnect used when stopping an MTProto listener."""
+        if self._mtproto and self._tg is not None:
+            try:
+                self._run(self._tg.disconnect(), timeout=10)
+            except TelegramError:
+                pass
+            self._tg = None
 
     # ----------------------------------------------------------------- status
     def status(self) -> Dict[str, Any]:

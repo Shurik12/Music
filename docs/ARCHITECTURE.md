@@ -116,11 +116,11 @@ Wraps `ytmusicapi.YTMusic` plus yt-dlp. **No import-time side effects.** The dow
 
 ### src/cli.py — `CLI`
 
-Interactive curses menu loop. `self.mode` is `None` / `'ytmusic'` / `'yamusic'` / `'buildin'` / `'telegram'` / `'gdrive'` / `'youtube_channel'` / `'bilibili_channel'` / `'xiaoheihe'`.
+Interactive curses menu loop. `self.mode` is `None` / `'ytmusic'` / `'yamusic'` / `'buildin'` / `'telegram_bot'` / `'telegram_user'` / `'gdrive'` / `'youtube_channel'` / `'bilibili_channel'` / `'xiaoheihe'`.
 
 - **`_select(title, items, back_label)`** — full-screen curses menu (`curses.wrapper`): ↑/↓ or j/k navigate, Enter selects, q/esc goes back or quits, 1-N quick-pick. Returns the 0-based index or `-1` for back/quit. Color pairs: cyan title, white rules, green reverse-video selection, yellow footer.
-- **`YT_MENU` / `YA_MENU` / `BUILDIN_MENU` / `TELEGRAM_MENU` / `GOOGLE_DRIVE_MENU` / `YOUTUBE_CHANNEL_MENU` / `BILIBILI_MENU` / `XIAOHEIHE_MENU`** — class-level label lists; selection index maps directly to the action.
-- **`_dispatch_yt(idx)` / `_dispatch_ya(idx)` / `_dispatch_buildin(idx)` / `_dispatch_telegram(idx)` / `_dispatch_google_drive(idx)` / `_dispatch_youtube_channel(idx)` / `_dispatch_bilibili(idx)` / `_dispatch_xiaoheihe(idx)`** — index → callable, run, then `_pause()`.
+- **`YT_MENU` / `YA_MENU` / `BUILDIN_MENU` / `TELEGRAM_BOT_MENU` / `TELEGRAM_USER_MENU` / `GOOGLE_DRIVE_MENU` / `YOUTUBE_CHANNEL_MENU` / `BILIBILI_MENU` / `XIAOHEIHE_MENU`** — class-level label lists; selection index maps directly to the action.
+- **`_dispatch_yt(idx)` / `_dispatch_ya(idx)` / `_dispatch_buildin(idx)` / `_dispatch_telegram_bot(idx)` / `_dispatch_telegram_user(idx)` / `_dispatch_google_drive(idx)` / `_dispatch_youtube_channel(idx)` / `_dispatch_bilibili(idx)` / `_dispatch_xiaoheihe(idx)`** — index → callable, run, then `_pause()`.
 - **`_pause()`** — `input("Press Enter to continue...")` so results stay on screen before the next menu appears.
 - `move_tracks()` implements the transfer flow and JSON report; Buildin helpers (login/status/tools/call/logout/export/import) are thin wrappers around `BuildinClient` + `src/buildin_maps.py`; Google Drive helpers (`google_drive_*`) wrap `GoogleDriveClient` and start login on demand, and uploads push a Telegram notification when configured.
 
@@ -355,23 +355,27 @@ allow-list persist in `config/telegram.json` (gitignored, mode 0600).
 | Method | Purpose |
 |--------|---------|
 | `__init__(config, token_file)` | Read token (`TELEGRAM_BOT_TOKEN` env overrides config), `transport`, `api_base`, `api_id`/`api_hash` (`TELEGRAM_API_ID`/`TELEGRAM_API_HASH`), `chats`, `mtproto`; merge persisted state. Bot API: build a `requests.Session` proxied via `_proxy_for()` (system proxy by default). MTProto: store the proxy config only — the Telethon client and its background asyncio loop are created lazily on first use |
-| `_call(method, **params)` | Bot API only: POST to `api.telegram.org/bot<token>/<method>`; handles `429` (honours `retry_after`, retries once) and non-ok responses (raises `TelegramError`) |
+| `_call(method, _http_timeout=None, **params)` | Bot API only: POST to `api.telegram.org/bot<token>/<method>` with the supplied HTTP timeout (default 30s); handles `429` (honours `retry_after`, retries once) and non-ok responses (raises `TelegramError`) |
 | `_ensure_tg()` / `_run(coro)` | MTProto only: connect the Telethon bot client (constructed **inside** the background loop so it binds to it), sign in with the bot token, and run coroutines on that loop from synchronous code |
 | `send_message(chat_id, text)` | `sendMessage` (truncates to 4096 chars) over whichever transport is active |
 | `broadcast(text)` | Send to every known chat; returns count sent |
 | `is_authorized(user_id)` | True if the allow-list is empty (open) or contains the id |
 | `add_chat` / `set_allow` | Persist chat list / allow-list to state |
-| `run_commands(handler)` | Blocking command loop; dispatches each authorized message to `handler(update, text)` and sends its return as a reply. Bot API: long-poll, transient errors back off and retry. MTProto: event handler; the (blocking) handler runs in an executor so the loop stays free |
-| `_capture_first_chat()` | Bot API only: when no chat is configured, wait for the first message and register it (MTProto captures the first chat inside its event handler) |
+| `run_commands(handler, echo=None, stop_event=None, poll_timeout=30)` | Blocking command loop; dispatches each authorized message to `handler(update, text)` and sends its return as a reply. `echo` prints a short terminal trace; `stop_event` + `poll_timeout` let the CLI stop the Bot API loop cleanly from another thread. Bot API: long-poll, transient errors back off and retry. MTProto: event handler; the (blocking) handler runs in an executor so the loop stays free |
+| `_get_updates(offset, handler, echo=None, poll_timeout=30)` | Bot API only: long-poll `getUpdates` (HTTP timeout `poll_timeout + 10` so the client never wins the long-poll race); registers the first chat for notifications and echoes a trace to the CLI terminal |
+| `stop_listener()` | Best-effort disconnect used when stopping an MTProto listener |
 | `status()` | Summary for the CLI status screen (calls `getMe` / `get_me`) |
 
 ### src/telegram_commands.py — command handlers
 
-`create_handler(yamusic, ytmusic, buildin, tg)` returns the closure the poll
-loop expects. Maps Telegram commands to the same client methods the curses CLI
-uses: `/help`, `/status`, `/playlists`, `/ya`, `/transfer`, `/download`,
+`create_handler(yamusic, ytmusic, buildin, tg)` returns a callable command
+dispatcher (and exposes `dispatch_local(text)` for the CLI `bot>` prompt). It
+maps Telegram commands to the same client methods the curses CLI uses:
+`/start`, `/help`, `/status`, `/playlists`, `/ya`, `/transfer`, `/download`,
 `/yadownload`, `/liked`, `/maps`, `/notify <text>`. Only users in the allow-list
-are served; long operations block the loop and report start + result to the chat.
+are served; long operations block the loop and report start + result to the
+chat (or to the terminal for local CLI commands). A lock serialises local and
+remote command execution.
 
 ### src/telegram_user.py — `TelegramUserClient`
 

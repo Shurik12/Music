@@ -13,6 +13,7 @@ start message and a result message back to the chat.
 
 from __future__ import annotations
 
+import threading
 import time
 import traceback
 from typing import Any, Callable, Dict, List, Optional
@@ -35,19 +36,29 @@ class _TelegramDispatch:
         self.ytmusic = ytmusic
         self.buildin = buildin
         self.tg = tg
+        self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ send
     def _to_chat(self, chat_id: Any, text: str) -> None:
+        if chat_id is None:
+            # Local CLI invocation: print progress to the terminal instead of
+            # sending it to Telegram.
+            print(text, flush=True)
+            return
         self.tg.send_message(chat_id, text)
 
     def _chat_of(self, update: Dict[str, Any]) -> Any:
         return update["message"]["chat"]["id"]
 
     # ---------------------------------------------------------------- commands
+    def cmd_start(self, update: Dict[str, Any]) -> str:
+        return "👋 Music bot is connected.\n\n" + self.cmd_help(update)
+
     def cmd_help(self, update: Dict[str, Any]) -> str:
         return (
             "Music bot commands\n"
             "\n"
+            "• /start — connect / show this message\n"
             "• /help — this message\n"
             "• /status — bot + library summary\n"
             "• /playlists — list YouTube Music playlists\n"
@@ -185,15 +196,46 @@ class _TelegramDispatch:
         return f"📣 Sent to {sent} chat(s)"
 
     # -------------------------------------------------------------- dispatch
+    def __call__(self, update: Dict[str, Any], text: str) -> Optional[str]:
+        """Callable interface used by ``TelegramClient.run_commands``."""
+        return self.dispatch(update, text)
+
+    def dispatch_local(self, text: str) -> Optional[str]:
+        """Run a bot command locally from the CLI prompt.
+
+        The reply is returned to the caller; progress messages are printed to
+        the terminal instead of being sent to Telegram. Commands may be typed
+        with or without a leading slash (``help`` == ``/help``).
+        """
+        text = text.strip()
+        if not text:
+            return None
+        if not text.startswith("/"):
+            text = "/" + text
+        update = {
+            "message": {
+                "chat": {"id": None},
+                "from": {"id": None},
+                "text": text,
+            },
+            "_local": True,
+        }
+        return self.dispatch(update, text)
+
     def dispatch(self, update: Dict[str, Any], text: str) -> Optional[str]:
         """Route ``text`` to a command. Returns reply text or None."""
         if not text.startswith("/"):
             return None
+        with self._lock:
+            return self._dispatch_unlocked(update, text)
+
+    def _dispatch_unlocked(self, update: Dict[str, Any], text: str) -> Optional[str]:
         parts = text.split(maxsplit=1)
         cmd = parts[0].split("@", 1)[0].lower()  # strip @botname suffix
         arg = parts[1] if len(parts) > 1 else ""
 
         simple: Dict[str, Callable[[Dict[str, Any]], str]] = {
+            "/start": self.cmd_start,
             "/help": self.cmd_help,
             "/status": self.cmd_status,
             "/playlists": self.cmd_playlists,
@@ -212,7 +254,10 @@ class _TelegramDispatch:
 
 
 def create_handler(yamusic: Any, ytmusic: Any, buildin: Any,
-                   tg: TelegramClient) -> Callable[[Dict[str, Any], str], Optional[str]]:
-    """Build the ``TelegramClient.run_commands`` handler for the app's clients."""
-    dispatch = _TelegramDispatch(yamusic, ytmusic, buildin, tg)
-    return lambda update, text: dispatch.dispatch(update, text)
+                   tg: TelegramClient) -> _TelegramDispatch:
+    """Build the ``TelegramClient.run_commands`` handler for the app's clients.
+
+    The returned object is callable as ``handler(update, text)`` for the poll
+    loop and also exposes ``dispatch_local(text)`` for interactive CLI use.
+    """
+    return _TelegramDispatch(yamusic, ytmusic, buildin, tg)

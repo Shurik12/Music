@@ -197,24 +197,29 @@ Two transports are supported; the same bot and commands work with either:
    The Telethon session is created at `config/telegram_mtproto.session`
    (gitignored) on first connect.
 
-3. In the CLI, choose mode **4 (Telegram)**:
-   - **1 Status** — bot identity, transport, chats.
-   - **2 Send test message** — verify delivery.
-   - **3 Broadcast message** — send a manual message to all chats.
-   - **4 Allow users** — set a whitelist of Telegram user ids (empty = open).
-   - **5 Start command listener** — command loop that answers bot commands
-     (Ctrl+C to stop).
-   - **6 User: status** — state of the separate user-account session.
-   - **7 User: log in** — two ways: **QR** (default — scan with Telegram →
-     Settings → Devices → Link Desktop Device; no code delivery) or a **login
-     code** sent by Telegram to the app/SMS. The two-step password is asked if
-     you set one.
-   - **8 User: Saved Messages** — print the newest notes from your Saved
-     Messages (asks how many, default 20).
-   - **9 User: log out** — revokes that session and deletes its file.
+3. In the CLI, choose one of the two Telegram modes:
+   - **Telegram Bot (Bot API)** — the bot token flow (notifications + remote commands):
+     - **1 Status** — bot identity, transport, chats.
+     - **2 Send test message** — verify delivery.
+     - **3 Broadcast message** — send a manual message to all chats.
+     - **4 Allow users** — set a whitelist of Telegram user ids (empty = open).
+     - **5 Start command listener** — command loop that answers bot commands
+       (Ctrl+C or `/quit` to stop). Commands can be typed interactively at the
+       `bot>` terminal prompt (replies print locally) or sent in the Telegram
+       app; `/start` and `/help` show the command list.
+   - **Telegram User Account (API)** — your personal account via Telethon, used
+     only for things a bot cannot do (Saved Messages / dialogs):
+     - **1 Status** — state of the user-account session.
+     - **2 Log in** — two ways: **QR** (default — scan with Telegram →
+       Settings → Devices → Link Desktop Device; no code delivery) or a **login
+       code** sent by Telegram to the app/SMS. The two-step password is asked if
+       you set one.
+     - **3 Saved Messages** — print the newest notes from your Saved Messages
+       (asks how many, default 20).
+     - **4 Log out** — revokes that session and deletes its file.
 
 A **bot account cannot see Saved Messages or your chats** — Telegram does not
-allow it. Items 6–9 use a second, *user-account* session (`TelegramUserClient`,
+allow it. The User Account mode uses a second, *user-account* session (`TelegramUserClient`,
 `src/telegram_user.py`): same `api_id`/`api_hash` and MTProto proxy, its own
 interactive login, and its authorization in `config/telegram_user.session`
 (gitignored). Set `telegram.phone` in the config to skip the phone prompt.
@@ -222,10 +227,11 @@ Programmatic use: `TelegramUserClient(cfg).get_saved_messages(limit=50)` returns
 `{id, date, text, media, out}` rows, newest first; page back with
 `offset_id=<last id>`.
 
-From Telegram, send `/help` to the bot for the command list: `/status`,
+From Telegram, send `/start` or `/help` to the bot for the command list: `/status`,
 `/playlists`, `/ya`, `/transfer`, `/download`, `/yadownload`, `/liked`, `/maps`,
 `/notify <text>`. Commands run on the listener thread and block until they
-finish — long downloads take a while.
+finish — long downloads take a while. The same commands can be typed at the
+`bot>` prompt in the CLI listener (replies print locally; `/quit` exits).
 
 Notes:
 
@@ -472,26 +478,37 @@ Commands 3, 4, 6 and 7 start the login flow automatically when not authorized.
 The client speaks MCP Streamable HTTP, handles SSE and JSON responses, refreshes
 expired tokens, and re-initializes the session if the server drops it.
 
-### Telegram mode
+### Telegram modes (Bot and User Account)
 
-Requires the `telegram:` section in `config/config.yaml` (see [Telegram (optional)](#telegram-optional)).
+Both modes require the `telegram:` section in `config/config.yaml` (see [Telegram (optional)](#telegram-optional)).
+
+**Telegram Bot (Bot API)** — notifications and remote bot commands:
 
 | # | Command | What it does |
 |---|---------|--------------|
-| 1 | Status | Prints the bot identity, known chats, proxy and allow-list |
+| 1 | Status (bot identity) | Prints the bot identity, known chats, proxy and allow-list |
 | 2 | Send test message | Sends a test message to all known chats |
 | 3 | Broadcast message | Prompts for a message and sends it to all known chats |
-| 4 | Allow users | Sets the whitelist of Telegram user ids (empty = open) |
-| 5 | Start command listener | Command loop answering bot commands (`/help` lists them); Ctrl+C stops |
-| 6 | User: status | Prints the user-account session: phone, session path, logged-in account |
-| 7 | User: log in | QR code scan (default, no code needed) or phone → code → two-step password |
-| 8 | User: Saved Messages | Prints the newest Saved Messages (asks count, default 20) |
-| 9 | User: log out | Revokes the user session on Telegram's side and deletes its file |
+| 4 | Allow users (whitelist) | Sets the whitelist of Telegram user ids (empty = open) |
+| 5 | Start command listener | Command loop answering bot commands (`/start`, `/help` lists them); Ctrl+C stops |
 
-Items 1–5 use the **bot** account (notifications + commands). Items 6–9 use the
-separate **user-account** session, which is the only way to touch Saved Messages
-or personal dialogs (`TelegramUserClient.get_saved_messages()`); the bot cannot
-see them.
+The listener runs Telegram polling in the background and also offers a local
+`bot>` prompt in the terminal: type the same commands (`/help`, `/status`,
+`/transfer`, …) there and their replies/progress print locally. Messages sent
+to the bot in the Telegram app are handled too and traced as `[telegram] …`.
+`/quit` (or Ctrl+C) stops the listener.
+
+**Telegram User Account (API)** — personal Telethon session, separate from the bot:
+
+| # | Command | What it does |
+|---|---------|--------------|
+| 1 | Status (account session) | Prints the user-account session: phone, session path, logged-in account |
+| 2 | Log in (code or QR) | QR code scan (default, no code needed) or phone → code → two-step password |
+| 3 | Saved Messages | Prints the newest Saved Messages (asks count, default 20) |
+| 4 | Log out | Revokes the user session on Telegram's side and deletes its file |
+
+The user-account session is the only way to touch Saved Messages or personal
+dialogs (`TelegramUserClient.get_saved_messages()`); the bot cannot see them.
 
 CLI operations (transfer, downloads, map export) also push a notification to
 Telegram automatically when it is configured.
