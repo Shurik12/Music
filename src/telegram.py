@@ -522,7 +522,7 @@ class TelegramClient:
 
     # ------------------------------------------------------------------ listen
     def _get_updates(self, offset: int,
-                     handler: Callable[[Dict[str, Any]], Optional[str]],
+                     handler: Callable[[Dict[str, Any], str], Optional[str]],
                      echo: Optional[Callable[[str], None]] = None,
                      poll_timeout: float = POLL_TIMEOUT) -> int:
         """Pull one batch of updates, dispatch each, return the next offset."""
@@ -535,18 +535,25 @@ class TelegramClient:
         )
         for update in result or []:
             offset = update["update_id"] + 1
-            update.setdefault("message", {}).setdefault("text", None)
-            text = update["message"]["text"]
-            if text is None:
+            message = update.setdefault("message", {})
+            chat = message.get("chat")
+            if not chat:
                 continue
-            chat = update["message"]["chat"]
-            user = update["message"].get("from", {})
-            user_id = user.get("id")
-            from_id = user_id
             if not self.chats:
                 self.add_chat(chat["id"])
+                self.send_message(
+                    chat["id"],
+                    f"✅ Music bot connected. Chat {chat['id']} registered — "
+                    "you can send /start or /help",
+                )
                 if echo:
                     echo(f"Chat {chat['id']} registered for notifications.")
+            text = message.get("text")
+            if text is None:
+                continue
+            user = message.get("from", {})
+            user_id = user.get("id")
+            from_id = user_id
             if from_id is not None and not self.is_authorized(from_id):
                 self.send_message(chat["id"], "You are not authorized to use this bot.")
                 continue
@@ -604,6 +611,12 @@ class TelegramClient:
         except ImportError as e:
             raise TelegramError("MTProto transport requires the `telethon` package") from e
         client = self._ensure_tg()
+        if stop_event is not None and stop_event.is_set():
+            try:
+                self._run(client.disconnect(), timeout=10)
+            except TelegramError:
+                pass
+            return
 
         async def on_message(event) -> None:
             if stop_event is not None and stop_event.is_set():
@@ -664,12 +677,15 @@ class TelegramClient:
 
     def stop_listener(self) -> None:
         """Best-effort disconnect used when stopping an MTProto listener."""
-        if self._mtproto and self._tg is not None:
+        if not self._mtproto:
+            return
+        with self._tg_lock:
+            tg, self._tg = self._tg, None
+        if tg is not None:
             try:
-                self._run(self._tg.disconnect(), timeout=10)
+                self._run(tg.disconnect(), timeout=10)
             except TelegramError:
                 pass
-            self._tg = None
 
     # ----------------------------------------------------------------- status
     def status(self) -> Dict[str, Any]:

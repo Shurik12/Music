@@ -9,7 +9,7 @@ the bot.
 Session file: `config/telegram_user.session` (gitignored). The first login is
 interactive (CLI prompt); afterwards the authorization is reused until logout.
 
-Usage: Telegram → *User: log in*, then *User: Saved Messages*.
+Usage: Telegram User Account (API) → *Log in*, then *Saved Messages*.
 """
 
 from __future__ import annotations
@@ -339,7 +339,7 @@ class TelegramUserClient:
             if not await client.is_user_authorized():
                 raise TelegramError(
                     "Telegram user account is not logged in — "
-                    "run Telegram → User: log in"
+                    "run Telegram User Account (API) → Log in"
                 )
             messages = await client.get_messages(
                 "me", limit=count, offset_id=int(offset_id or 0)

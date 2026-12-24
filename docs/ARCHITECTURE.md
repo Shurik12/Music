@@ -465,7 +465,7 @@ are independent: different session files, separate connections.
 | `config/buildin_music.json` | Buildin menu 6 | `{page_id, database_id}` cache for the `Music Library` page and `Playlists` database; gitignored |
 | `config/telegram.json` | Telegram listener / menu 4 | `{chats: [<chat id>], allow: [<user id>]}`; gitignored |
 | `config/telegram_mtproto.session` | MTProto transport | Telethon SQLite session (auth key + DC); created on first connect; gitignored |
-| `config/telegram_user.session` | Telegram menu → User: log in | Telethon SQLite session for the **user account** (Saved Messages); gitignored |
+| `config/telegram_user.session` | Telegram User Account (API) → Log in | Telethon SQLite session for the **user account** (Saved Messages); gitignored |
 | `config/biliup_cookies.json` | Bilibili menu → Log in (browser link; or manual `biliup login`) | biliup `LoginInfo` JSON: `cookie_info.cookies` (SESSDATA/bili_jct/…), `token_info` (mid/tokens), `sso`, `platform: BiliTV`; live session, mode 0600, gitignored |
 | `config/xiaoheihe/session.json` | Xiaoheihe menu → Log in (via `xiaoheihe-cli`) | `xiaoheihe-cli` session: `{user_id, cookies: [{name, value, domain, path, secure}]}`; live session, dir 0700 / file 0600, gitignored |
 | `data/playlists_map.yaml` | YT menu 5 / user | `Title: {id: PLxxxx, artists: [..]}` |
