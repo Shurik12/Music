@@ -180,7 +180,7 @@ or network call.
 | 2 | Status | `bilibili_channel_status` → `status()` / `user_info()` / `user_stats()` | Local binary/cookie state, UID, defaults; then profile name/mid from `/x/web-interface/nav` and followers/following from `/x/relation/stat` |
 | 3 | Upload video | `bilibili_channel_upload_video` → `upload_video()` | Prompts file/title/description/tags/tid/copyright/source/no_reprint/cover (optional metadata sidecar as defaults); confirms; runs `biliup upload` with live progress; Telegram notification on success |
 | 4 | Update video | `bilibili_channel_update_video` → `update_video()` | Blank = keep; runs `biliup edit <BV…>` with only supplied fields |
-| 5 | List channel videos | `bilibili_channel_list_videos` → `list_videos()` | Runs `biliup list`; prints BV id, review state and title |
+| 5 | List channel videos | `bilibili_channel_list_videos` → `list_videos()` | Runs `biliup user videos --json`; prints BV id and title |
 | 6 | Recent video stats | `bilibili_channel_recent_stats` → `recent_video_stats()` | Prompts count (default 5); fetches `/x/web-interface/view` for newest videos (0.5 s apart); prints views/likes/coins/favorites/replies/danmaku |
 | 7 | Video details / stats | `bilibili_channel_video_details` → `video_info()` | Shows title/owner/duration/description/URL and view/like/coin/favorite/reply/danmaku/share stats |
 | 8 | Comments & reply | `bilibili_channel_comments_reply` → `comments()` / `reply(..., execute=True)` | Lists comments with rpid/uname; asks for comment number + reply text; requires `[y/N]` confirmation; calls `biliup reply --execute`; sleeps `biliup.reply_delay_seconds` (default 6 s) between consecutive replies; Telegram notification per reply |

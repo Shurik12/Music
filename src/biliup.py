@@ -21,7 +21,7 @@ Configuration lives in ``config/config.yaml`` under ``biliup:``:
 * ``proxy`` — resolved by ``main._resolve_proxy`` like the other services.
 
 Uploads, edits, video lists, comment fetching and replies are delegated to the
-``biliup`` CLI (``upload``, ``edit``, ``list``, ``comments``, ``reply``).
+``biliup`` CLI (``upload``, ``edit``, ``user videos``, ``comments``, ``reply``).
 Channel/video statistics use the lightweight public Bilibili web endpoints
 (``/x/web-interface/nav``, ``/x/relation/stat``, ``/x/web-interface/view``)
 with the same cookie file, which avoids depending on the discontinued
@@ -333,6 +333,8 @@ class BiliupClient:
                 cwd=str(paths.PROJECT_ROOT),
                 capture_output=capture,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
             )
         except FileNotFoundError as e:
@@ -738,50 +740,81 @@ class BiliupClient:
         max_pages: Optional[int] = None,
         status: Optional[str] = None,
     ) -> List[Dict[str, str]]:
-        """List uploaded videos via ``biliup list`` and parse its TSV output."""
+        """List uploaded videos via ``biliup user videos --json``."""
         self._ensure_logged_in()
-        args = ["list", "--from-page", str(max(1, int(from_page)))]
-        if max_pages is not None:
-            args += ["--max-pages", str(max(1, int(max_pages)))]
         status = (status or "").lower()
-        if status == "pubed":
-            args.append("--pubed")
-        elif status == "is_pubing":
-            args.append("--is-pubing")
-        elif status == "not_pubed":
-            args.append("--not-pubed")
-        elif status not in ("", "all"):
+        if status not in ("", "all"):
             raise BiliupError(
-                "status must be all, is_pubing, pubed or not_pubed"
+                "status filtering is not supported by 'biliup user videos'"
             )
-        out = self._run(args, capture=True, timeout=180)
-        text = ANSI_RE.sub("", out)
+        uid = self._uid()
+        if not uid:
+            raise BiliupError("Could not determine Bilibili UID from cookie file")
+        page = max(1, int(from_page))
+        pages_left = max(1, int(max_pages)) if max_pages is not None else None
         videos: List[Dict[str, str]] = []
-        for line in text.splitlines():
-            line = line.rstrip("\r\n")
-            if not line.strip():
-                continue
-            if "\t" in line:
-                parts = line.split("\t", 2)
-                if len(parts) == 3 and BVID_RE.search(parts[0]):
-                    videos.append(
-                        {
-                            "video_id": parts[0].strip(),
-                            "title": parts[1].strip(),
-                            "state_desc": parts[2].strip(),
-                        }
-                    )
+        while True:
+            args = [
+                "user", "videos", str(uid),
+                "--order", "pubdate",
+                "--page", str(page),
+                "--json",
+            ]
+            out = self._run(args, capture=True, timeout=180)
+            raw = ANSI_RE.sub("", out).strip()
+            if not raw.startswith("{"):
+                match = re.search(r"\{.*\}", raw, re.S)
+                if match:
+                    raw = match.group(0)
+            try:
+                payload = json.loads(raw)
+            except json.JSONDecodeError as e:
+                raise BiliupError(
+                    f"biliup user videos returned invalid JSON: {e}"
+                ) from e
+            if not isinstance(payload, dict) or not payload.get("success", True):
+                error = payload.get("error") if isinstance(payload, dict) else None
+                message = (
+                    error.get("message") if isinstance(error, dict) else error
+                )
+                raise BiliupError(
+                    f"biliup user videos failed: {message or 'unknown error'}"
+                )
+            data = payload.get("data")
+            if not isinstance(data, dict):
+                raise BiliupError("biliup user videos returned no data")
+            items = data.get("items") or []
+            for item in items:
+                if not isinstance(item, dict):
                     continue
-            match = BVID_RE.search(line)
-            if match:
-                rest = line[match.end():].strip()
+                bvid = str(item.get("bvid") or "").strip()
+                if not BVID_RE.search(bvid):
+                    continue
                 videos.append(
                     {
-                        "video_id": match.group(0),
-                        "title": rest,
+                        "video_id": bvid,
+                        "title": str(item.get("title") or "").strip(),
                         "state_desc": "",
                     }
                 )
+            if pages_left is not None:
+                pages_left -= 1
+                if pages_left <= 0:
+                    break
+            total = data.get("total")
+            page_size = data.get("page_size")
+            if not items:
+                break
+            if isinstance(page_size, int) and len(items) < page_size:
+                break
+            if (
+                isinstance(total, int)
+                and isinstance(page_size, int)
+                and page * page_size >= total
+            ):
+                break
+            page += 1
+            time.sleep(1.0)
         return videos
 
     def show_video(self, video_id: str) -> Dict[str, Any]:
