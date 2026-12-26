@@ -116,16 +116,22 @@ class CLI:
         "Publish / edit / delete post",
         "Log out (delete session)",
     ]
-    def __init__(self, yamusic: YaMusicHandle, ytmusic: YTMusicClient,
+    def __init__(self, yamusic: Optional[YaMusicHandle],
+                 ytmusic: Optional[YTMusicClient],
                  buildin: BuildinClient, args,
                  telegram: Optional[TelegramClient] = None,
                  telegram_user: Optional[TelegramUserClient] = None,
                  google_drive: Optional[GoogleDriveClient] = None,
                  youtube_channel: Optional[YouTubeChannelClient] = None,
                  bilibili_channel: Optional[BiliupClient] = None,
-                 xiaoheihe: Optional[XiaoheiheClient] = None) -> None:
+                 xiaoheihe: Optional[XiaoheiheClient] = None,
+                 download_dir: Optional[str] = None) -> None:
         self.yamusic = yamusic
         self.ytmusic = ytmusic
+        self.download_dir = download_dir or (
+            str(ytmusic.download_dir) if ytmusic is not None
+            else str(paths.DOWNLOAD_DIR)
+        )
         self.buildin = buildin
         self.args = args
         self.telegram = telegram
@@ -223,8 +229,20 @@ class CLI:
 
         return curses.wrapper(_run)
     
+    def _need_ytmusic(self) -> Optional[YTMusicClient]:
+        """Return the YouTube Music client, or None with a message if unconfigured."""
+        if self.ytmusic is None:
+            print(color.red(
+                "YouTube Music is not configured "
+                "(no ytmusic.auth in config/config.yaml or config/browser.json)."
+            ))
+            return None
+        return self.ytmusic
+
     def list_playlists(self) -> None:
         """List all playlists"""
+        if self._need_ytmusic() is None:
+            return
         try:
             playlists = self.ytmusic.get_playlists()
             for p in playlists:
@@ -234,6 +252,8 @@ class CLI:
     
     def get_playlist_artists(self) -> None:
         """Get artists from a specific playlist"""
+        if self._need_ytmusic() is None:
+            return
         if len(playlists := self.ytmusic.get_playlists()) < 2:
             print(color.red("Need at least 2 playlists to pick from."))
             return
@@ -246,7 +266,21 @@ class CLI:
         except Exception as e:
             print(color.red(f"Error getting playlist artists: {e}"))
 
+    def _need_yamusic(self) -> Optional[YaMusicHandle]:
+        """Return the Yandex Music client, or None with a message if unconfigured."""
+        if self.yamusic is None:
+            print(color.red(
+                "Yandex Music is not configured "
+                "(no yamusic_token in config/config.yaml)."
+            ))
+            return None
+        return self.yamusic
+
     def move_tracks(self, out_path: str) -> None:
+        if self._need_yamusic() is None:
+            return
+        if self._need_ytmusic() is None:
+            return
         data = {
             'liked_tracks': [],
             'not_found': [],
@@ -296,6 +330,8 @@ class CLI:
     
     def transfer_tracks(self) -> None:
         """Transfer tracks from Yandex Music to YouTube Music"""
+        if self._need_yamusic() is None or self._need_ytmusic() is None:
+            return
         confirm = input("\nThis will transfer liked tracks from Yandex Music to YouTube Music. Continue? (y/n): ")
         if confirm.lower() in ['y', 'yes']:
             self.move_tracks(self.args.output)
@@ -881,7 +917,7 @@ class CLI:
         gd = self._need_google_drive()
         if gd is None or not self.google_drive_ensure_login():
             return
-        default = str(self.ytmusic.download_dir)
+        default = self.download_dir
         raw = input(color.bold(f"Local file to upload [{default}]: ")).strip()
         if not raw:
             print(color.yellow("No file given."))
@@ -905,7 +941,7 @@ class CLI:
         gd = self._need_google_drive()
         if gd is None or not self.google_drive_ensure_login():
             return
-        default = str(self.ytmusic.download_dir)
+        default = self.download_dir
         raw = input(color.bold(f"Local folder to upload [{default}]: ")).strip()
         local = paths.resolve(raw or default)
         if not local.is_dir():
@@ -1042,7 +1078,7 @@ class CLI:
         yt = self._need_youtube_channel()
         if yt is None or not self.youtube_channel_ensure_login():
             return
-        default_dir = str(self.ytmusic.download_dir)
+        default_dir = self.download_dir
         raw = input(
             color.bold(f"Local video file (path, or name inside {default_dir}): ")
         ).strip()
@@ -1463,7 +1499,7 @@ class CLI:
         bili = self._need_bilibili_channel()
         if bili is None or not self.bilibili_channel_ensure_login():
             return
-        default_dir = str(self.ytmusic.download_dir)
+        default_dir = self.download_dir
         raw = input(
             color.bold(f"Local video file (path, or name inside {default_dir}): ")
         ).strip()
@@ -2602,20 +2638,36 @@ class CLI:
             try:
                 # Mode selection
                 if self.mode is None:
-                    idx = self._select("Select API Mode",
-                                       ["YouTube Music", "Yandex Music", "Buildin AI",
-                                        "Telegram Bot (Bot API)",
-                                        "Telegram User Account (API)",
-                                        "Google Drive", "YouTube Channel",
-                                        "Bilibili Channel", "Xiaoheihe"],
+                    modes = []
+                    labels = []
+                    if self.ytmusic is not None:
+                        modes.append('ytmusic')
+                        labels.append("YouTube Music")
+                    if self.yamusic is not None:
+                        modes.append('yamusic')
+                        labels.append("Yandex Music")
+                    modes.extend(['buildin', 'telegram_bot',
+                                  'telegram_user', 'gdrive', 'youtube_channel',
+                                  'bilibili_channel', 'xiaoheihe'])
+                    labels.extend(["Buildin AI",
+                                   "Telegram Bot (Bot API)",
+                                   "Telegram User Account (API)",
+                                   "Google Drive", "YouTube Channel",
+                                   "Bilibili Channel", "Xiaoheihe"])
+                    if not modes:
+                        print(color.yellow(
+                            "No services are configured. Add credentials to "
+                            "config/config.yaml and try again."
+                        ))
+                        self.running = False
+                        break
+                    idx = self._select("Select API Mode", labels,
                                        back_label="Exit")
                     if idx == -1:
                         print("\n" + color.cyan("Goodbye!"))
                         self.running = False
                         break
-                    self.mode = ['ytmusic', 'yamusic', 'buildin', 'telegram_bot',
-                                 'telegram_user', 'gdrive', 'youtube_channel',
-                                 'bilibili_channel', 'xiaoheihe'][idx]
+                    self.mode = modes[idx]
 
                 # YouTube Music mode
                 elif self.mode == 'ytmusic':
@@ -2712,6 +2764,9 @@ class CLI:
 
     def _dispatch_yt(self, idx: int) -> None:
         assert 0 <= idx < len(self.YT_MENU), f"Invalid YT menu index: {idx}"
+        if self._need_ytmusic() is None:
+            self._pause()
+            return
         cmds = [
             self.list_playlists,
             self.get_playlist_artists,
@@ -2731,6 +2786,9 @@ class CLI:
 
     def _dispatch_ya(self, idx: int) -> None:
         assert 0 <= idx < len(self.YA_MENU), f"Invalid YA menu index: {idx}"
+        if self._need_yamusic() is None:
+            self._pause()
+            return
         cmds = [
             self.transfer_tracks,
             lambda: self._download(self.yamusic.download_playlists,

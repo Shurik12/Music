@@ -92,10 +92,20 @@ def main() -> None:
         logger.info(f"YouTube Music download directory: {ytmusic_download_dir}")
         
         # Initialize clients
-        logger.info("Initializing Yandex.Music client...")
-        yamusic = YaMusicHandle(config["yamusic_token"])
-        
-        logger.info("Initializing YouTube Music client...")
+        yamusic_token = config.get("yamusic_token")
+        if isinstance(yamusic_token, str):
+            yamusic_token = yamusic_token.strip()
+        if yamusic_token:
+            logger.info("Initializing Yandex.Music client...")
+            yamusic = YaMusicHandle(yamusic_token)
+            logger.info("Yandex Music: configured")
+        else:
+            yamusic = None
+            logger.info(
+                "Yandex Music: not configured (no yamusic_token); "
+                "Yandex actions are disabled"
+            )
+
         ytmusic_config = config.get("ytmusic") or {}
         if not isinstance(ytmusic_config, dict):
             raise ValueError("config 'ytmusic' section must be a mapping")
@@ -116,12 +126,22 @@ def main() -> None:
             "YouTube Music lyrics: %s",
             "enabled (.lrc sidecar)" if download_lyrics else "disabled",
         )
-        ytmusic = YTMusicClient(
-            str(ytmusic_download_dir),
-            auth=yt_auth,
-            proxy=yt_proxy,
-            download_lyrics=download_lyrics,
-        )
+        ytmusic_configured = bool(yt_auth) or paths.browser_auth_file().is_file()
+        if ytmusic_configured:
+            logger.info("Initializing YouTube Music client...")
+            ytmusic = YTMusicClient(
+                str(ytmusic_download_dir),
+                auth=yt_auth,
+                proxy=yt_proxy,
+                download_lyrics=download_lyrics,
+            )
+            logger.info("YouTube Music: configured")
+        else:
+            ytmusic = None
+            logger.info(
+                "YouTube Music: not configured (no ytmusic.auth or "
+                "config/browser.json); YouTube Music actions are disabled"
+            )
         
         logger.info("Successfully initialized music clients")
         
@@ -247,7 +267,8 @@ def main() -> None:
                   google_drive=google_drive,
                   youtube_channel=youtube_channel,
                   bilibili_channel=biliup_client,
-                  xiaoheihe=xiaoheihe_client)
+                  xiaoheihe=xiaoheihe_client,
+                  download_dir=str(ytmusic_download_dir))
         cli.run()
         
         logger.info("Transfer completed successfully")
