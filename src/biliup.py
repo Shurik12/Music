@@ -252,6 +252,56 @@ class BiliupClient:
             raise BiliupError(f"Unexpected biliup cookie file: {self.cookie_file}")
         return data
 
+    def _write_cookie_file(self, data: Dict[str, Any]) -> None:
+        """Atomically write the biliup login JSON with mode 0600."""
+        self.cookie_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.cookie_file.with_name(self.cookie_file.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        tmp.replace(self.cookie_file)
+
+    def _normalize_credential_platform(self) -> None:
+        """Rewrite unsupported cookie ``platform`` values before invoking biliup.
+
+        Our TV-app login issues BiliTV tokens, but some login flows/tools write
+        other platform labels (for example ``"Web"``). biliup rejects those
+        with ``未知平台`` during token validation/refresh, so normalize them to
+        ``BiliTV`` while preserving the rest of the credential file.
+        """
+        if not self.cookie_file.is_file():
+            return
+        data = self._read_cookie_data()
+        platform = data.get("platform")
+        if platform in (None, "", "BiliTV", "Android"):
+            return
+        data["platform"] = "BiliTV"
+        self._write_cookie_file(data)
+        logger.info(
+            "Normalized biliup cookie platform %r -> 'BiliTV' in %s",
+            platform,
+            self.cookie_file,
+        )
+
+    def _require_token_info(self) -> None:
+        """Require an OAuth token for biliup commands that validate credentials.
+
+        Imported cookie files can contain valid ``SESSDATA`` / ``bili_jct``
+        web cookies but an empty ``token_info``; biliup then fails later with
+        a cryptic ``credential validation failed with Bilibili code -400``.
+        Fail early with an actionable message instead.
+        """
+        if not self.cookie_file.is_file():
+            return
+        data = self._read_cookie_data()
+        token_info = data.get("token_info")
+        if isinstance(token_info, dict) and token_info.get("access_token"):
+            return
+        raise BiliupError(
+            "Bilibili login token is missing (token_info is empty) — run "
+            "Bilibili Channel → Log in (browser link) to refresh it"
+        )
+
     def _cookies(self) -> Dict[str, str]:
         data = self._read_cookie_data()
         raw = data.get("cookies")
@@ -318,6 +368,11 @@ class BiliupClient:
         cmd += list(args)
         return cmd
 
+    # biliup subcommands that call login_by_cookies() and validate the OAuth token.
+    AUTH_COMMANDS = frozenset(
+        {"upload", "edit", "append", "show", "comments", "reply", "renew", "list"}
+    )
+
     def _run(
         self,
         args: List[str],
@@ -325,6 +380,9 @@ class BiliupClient:
         capture: bool = False,
         timeout: Optional[float] = None,
     ) -> str:
+        self._normalize_credential_platform()
+        if args and args[0] in self.AUTH_COMMANDS:
+            self._require_token_info()
         cmd = self._command(args)
         logger.info("Running biliup command: %s", " ".join(cmd[:6] + ["…"] if len(cmd) > 6 else cmd))
         try:
@@ -351,6 +409,14 @@ class BiliupClient:
                 detail = (result.stderr or result.stdout or "").strip()
             if detail:
                 detail = detail[-2000:]
+                if (
+                    "credential validation failed" in detail
+                    or "credential refresh failed" in detail
+                ):
+                    detail += (
+                        "\nBilibili login token is invalid or expired — run "
+                        "Bilibili Channel → Log in (browser link)."
+                    )
             raise BiliupError(
                 f"biliup {args[0]} failed (exit {result.returncode})"
                 + (f": {detail}" if detail else "")
@@ -426,12 +492,7 @@ class BiliupClient:
             },
             "platform": platform,
         }
-        self.cookie_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.cookie_file.with_name(self.cookie_file.name + ".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(login_info, ensure_ascii=False, indent=2) + "\n")
-        tmp.replace(self.cookie_file)
+        self._write_cookie_file(login_info)
 
     def _start_qr_auth(self) -> tuple[str, str]:
         auth = self._tv_post(
@@ -760,7 +821,15 @@ class BiliupClient:
                 "--page", str(page),
                 "--json",
             ]
-            out = self._run(args, capture=True, timeout=180)
+            try:
+                out = self._run(args, capture=True, timeout=180)
+            except BiliupError as e:
+                if "unrecognized subcommand" in str(e):
+                    raise BiliupError(
+                        "biliup v1.5.1+ is required for "
+                        "'biliup user videos'; update the biliup CLI"
+                    ) from e
+                raise
             raw = ANSI_RE.sub("", out).strip()
             if not raw.startswith("{"):
                 match = re.search(r"\{.*\}", raw, re.S)

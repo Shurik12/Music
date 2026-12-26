@@ -26,9 +26,9 @@ It can:
 - Node.js **≥20** (or deno) — yt-dlp needs a JS runtime for YouTube extraction; the EJS solver script is fetched from GitHub on first use and then cached
 - A way through DPI: the YouTube Music API client and yt-dlp automatically use the **system proxy** when one is configured (`HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`, or the GNOME proxy settings) and connect directly otherwise. Alternatively use a transparent DPI-bypass tool (zapret/`nfqws`, GoodbyeDPI) and set `ytmusic.proxy: false`; or pin a specific proxy with `ytmusic.proxy: socks5://127.0.0.1:9150` (e.g. Tor). `config/config.yaml` overrides detection; `--no-proxy` bypasses everything.
 - Accounts / credentials (stored in `config/config.yaml`, gitignored):
-  - Yandex Music OAuth token (`yamusic_token`)
+  - Yandex Music OAuth token (`yamusic_token`; optional — Yandex actions are disabled when absent)
   - Telegram bot token / api_id / api_hash / MTProxy secret (optional)
-  - YouTube Music browser auth (`ytmusic.auth` in `config/config.yaml`; legacy `config/browser.json` is still accepted)
+  - YouTube Music browser auth (`ytmusic.auth` in `config/config.yaml`; legacy `config/browser.json` is still accepted) — optional; YouTube Music actions are disabled when absent
   - Google Drive OAuth client id/secret (optional; `google_drive` in `config/config.yaml`)
   - YouTube Data API v3 (optional; reuses `google_drive` OAuth client, token in `youtube_token`)
   - Bilibili via biliup (optional; install the `biliup` CLI, log in once to create `config/biliup_cookies.json`)
@@ -51,7 +51,7 @@ uv sync
 
 # 2. Configuration
 cp config/ex_config.yaml config/config.yaml   # config.yaml is gitignored
-$EDITOR config/config.yaml                     # yamusic_token (+ optional settings)
+$EDITOR config/config.yaml                     # credentials (+ optional settings)
 
 # 3. YouTube Music auth: export the headers, then merge them into config.yaml
 uv run ytmusicapi browser --file config/browser.json
@@ -62,7 +62,7 @@ uv run python -m src.config_tools inline-browser
 Buildin credentials):
 
 ```yaml
-yamusic_token: "your_yandex_token"
+yamusic_token: "your_yandex_token"   # optional; omit to disable Yandex Music
 ytmusic_download_dir: downloads   # optional; where YouTube Music MP3s are saved
 ytmusic_download_lyrics: true     # optional; save synced .lrc next to each MP3
 telegram:                         # optional
@@ -72,7 +72,7 @@ telegram:                         # optional
   mtproto: {host: 127.0.0.1, port: 1443, secret: "..."}
 buildin:                          # optional; `auth` is written by the app
   mcp_url: https://mcp.buildin.ai/message
-ytmusic:                          # managed block; written by src.config_tools
+ytmusic:                          # managed block; written by src.config_tools (optional)
   auth: {cookie: "__Secure-3PAPISID=...", authorization: "SAPISIDHASH ..."}
 # google_drive:                   # optional; token also written by the app
 #   client_id: "...apps.googleusercontent.com"
@@ -330,10 +330,13 @@ Platform developer application is needed. The old
 `Nemo2011/bilibili-api` Python package has been permanently shut down, so the
 integration does not depend on it.
 
-1. Install `biliup` (Linux x86_64): download `biliupR-v*-x86_64-linux.tar.xz`
-   from https://github.com/biliup/biliup/releases/latest, extract it and put
+1. Install `biliup` **v1.5.1 or newer** (Linux x86_64): download
+   `biliupR-v1.5.1-x86_64-linux.tar.xz` (or newer) from
+   https://github.com/biliup/biliup/releases/latest, extract it and put
    `biliup` in `PATH` (for example `~/.local/bin`). Alternative:
-   `npm i -g @biliup/cli`. Verify with `biliup --help`.
+   `npm i -g @biliup/cli`. Verify with `biliup --version` and
+   `biliup user videos --help` (older versions such as 1.3.8 lack
+   `user videos --json`).
 2. Optional settings in `config/config.yaml`:
 
    ```yaml

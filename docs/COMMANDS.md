@@ -37,7 +37,7 @@ uv run main.py [flags]         # or: make run
 
 **Flow:**
 
-1. **Mode selection** (curses): YouTube Music / Yandex Music / Buildin AI / Telegram Bot (Bot API) / Telegram User Account (API) / Google Drive / YouTube Channel / Bilibili Channel / Xiaoheihe. `q`/`Esc` exits.
+1. **Mode selection** (curses): configured services only — YouTube Music / Yandex Music / Buildin AI / Telegram Bot (Bot API) / Telegram User Account (API) / Google Drive / YouTube Channel / Bilibili Channel / Xiaoheihe. YouTube Music and Yandex Music are hidden when their credentials are absent. `q`/`Esc` exits.
 2. Inside a mode (curses sub-menu): navigate, select a command. `q`/`Esc` returns to mode selection.
 3. After a command completes, `_pause()` prints `Press Enter to continue...` and waits — results stay on screen.
 4. `Ctrl+C` quits gracefully; unexpected exceptions print a red `Error: ...` and return to the menu.
