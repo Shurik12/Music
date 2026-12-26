@@ -323,7 +323,7 @@ safe default.
 ### Bilibili Channel via biliup (optional)
 
 The Bilibili integration is built around the external
-[**biliup**](https://github.com/biliup/biliup) CLI (`upload`, `edit`, `list`,
+[**biliup**](https://github.com/biliup/biliup) CLI (`upload`, `edit`, `user videos`,
 `comments`, `reply`, `renew`) plus lightweight public Bilibili web endpoints for
 profile and video statistics. It uses your normal Bilibili account — no Open
 Platform developer application is needed. The old
@@ -562,7 +562,7 @@ Requires the `biliup:` setup above (see [Bilibili Channel via biliup (optional)]
 | 2 | Status | Prints biliup binary/cookie state, profile name/UID, followers/following and defaults |
 | 3 | Upload video | Prompts for file/title/description/tags/partition/copyright/source/reprint flag/cover (with optional sidecar defaults), confirms, then runs `biliup upload` with live progress |
 | 4 | Update video | Edits title/description/tags/partition/cover/copyright/source/reprint flag via `biliup edit` (blank = keep) |
-| 5 | List channel videos | Lists your submissions from `biliup list` (BV id, state, title) |
+| 5 | List channel videos | Lists your submissions from `biliup user videos --json` (BV id, title) |
 | 6 | Recent video stats | Fetches view/like/coin/favorite/reply/danmaku stats for the newest N videos |
 | 7 | Video details / stats | Shows details and statistics for one BV id or URL |
 | 8 | Comments & reply | Lists comments for a video, lets you pick one by number, type a reply, confirm, send via `biliup reply --execute`, with a configurable delay between replies |
