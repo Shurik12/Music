@@ -323,9 +323,10 @@ safe default.
 ### Bilibili Channel via biliup (optional)
 
 The Bilibili integration is built around the external
-[**biliup**](https://github.com/biliup/biliup) CLI (`upload`, `edit`, `user videos`,
-`comments`, `reply`, `renew`) plus lightweight public Bilibili web endpoints for
-profile and video statistics. It uses your normal Bilibili account — no Open
+[**biliup**](https://github.com/biliup/biliup) CLI (`upload`, `edit`, `user videos`
+with legacy `list` fallback, `reply`, `renew`) plus lightweight public Bilibili
+web endpoints for comment listing (`/x/v2/reply`), profile and video statistics.
+It uses your normal Bilibili account — no Open
 Platform developer application is needed. The old
 `Nemo2011/bilibili-api` Python package has been permanently shut down, so the
 integration does not depend on it.

@@ -20,12 +20,12 @@ Configuration lives in ``config/config.yaml`` under ``biliup:``:
 * ``timeout`` (default 30) — timeout for the small stats web requests;
 * ``proxy`` — resolved by ``main._resolve_proxy`` like the other services.
 
-Uploads, edits, video lists, comment fetching and replies are delegated to the
-``biliup`` CLI (``upload``, ``edit``, ``user videos``, ``comments``, ``reply``).
-Channel/video statistics use the lightweight public Bilibili web endpoints
-(``/x/web-interface/nav``, ``/x/relation/stat``, ``/x/web-interface/view``)
-with the same cookie file, which avoids depending on the discontinued
-``bilibili-api-python`` package.
+Uploads, edits, video lists and replies are delegated to the ``biliup`` CLI
+(``upload``, ``edit``, ``user videos`` / legacy ``list``, ``reply``).
+Comment listing and channel/video statistics use the lightweight public
+Bilibili web endpoints (``/x/v2/reply``, ``/x/web-interface/nav``,
+``/x/relation/stat``, ``/x/web-interface/view``) with the same cookie file,
+which avoids depending on the discontinued ``bilibili-api-python`` package.
 
 The module is lazy: no subprocess or network call happens at import or
 construction time.
@@ -64,7 +64,6 @@ WEB_API_BASE = "https://api.bilibili.com"
 RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 BVID_RE = re.compile(r"BV[0-9A-Za-z]+")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
-COMMENT_HEADER_RE = re.compile(r"^rpid=(\d+)\s+uname=(.*)$")
 
 # Public BiliTV app constants from upstream biliup (not user credentials).
 TV_APPKEY = "4409e2ce8ffd12b8"
@@ -801,7 +800,11 @@ class BiliupClient:
         max_pages: Optional[int] = None,
         status: Optional[str] = None,
     ) -> List[Dict[str, str]]:
-        """List uploaded videos via ``biliup user videos --json``."""
+        """List uploaded videos via ``biliup user videos --json``.
+
+        Older biliup builds lack the ``user videos`` subcommand; fall back to
+        the legacy ``biliup list`` TSV output in that case.
+        """
         self._ensure_logged_in()
         status = (status or "").lower()
         if status not in ("", "all"):
@@ -811,6 +814,20 @@ class BiliupClient:
         uid = self._uid()
         if not uid:
             raise BiliupError("Could not determine Bilibili UID from cookie file")
+        try:
+            return self._list_videos_json(uid, from_page, max_pages)
+        except BiliupError as e:
+            if "unrecognized subcommand" not in str(e).lower():
+                raise
+            logger.info("biliup user videos unsupported; using legacy biliup list")
+            return self._list_videos_legacy(from_page, max_pages, status)
+
+    def _list_videos_json(
+        self,
+        uid: int,
+        from_page: int,
+        max_pages: Optional[int],
+    ) -> List[Dict[str, str]]:
         page = max(1, int(from_page))
         pages_left = max(1, int(max_pages)) if max_pages is not None else None
         videos: List[Dict[str, str]] = []
@@ -878,6 +895,51 @@ class BiliupClient:
             time.sleep(1.0)
         return videos
 
+    def _list_videos_legacy(
+        self,
+        from_page: int,
+        max_pages: Optional[int],
+        status: str,
+    ) -> List[Dict[str, str]]:
+        args = ["list", "--from-page", str(max(1, int(from_page)))]
+        if max_pages is not None:
+            args += ["--max-pages", str(max(1, int(max_pages)))]
+        if status == "pubed":
+            args.append("--pubed")
+        elif status == "is_pubing":
+            args.append("--is-pubing")
+        elif status == "not_pubed":
+            args.append("--not-pubed")
+        out = self._run(args, capture=True, timeout=180)
+        text = ANSI_RE.sub("", out)
+        videos: List[Dict[str, str]] = []
+        for line in text.splitlines():
+            line = line.rstrip("\r\n")
+            if not line.strip():
+                continue
+            if "\t" in line:
+                parts = line.split("\t", 2)
+                if len(parts) == 3 and BVID_RE.search(parts[0]):
+                    videos.append(
+                        {
+                            "video_id": parts[0].strip(),
+                            "title": parts[1].strip(),
+                            "state_desc": parts[2].strip(),
+                        }
+                    )
+                    continue
+            match = BVID_RE.search(line)
+            if match:
+                rest = line[match.end():].strip()
+                videos.append(
+                    {
+                        "video_id": match.group(0),
+                        "title": rest,
+                        "state_desc": "",
+                    }
+                )
+        return videos
+
     def show_video(self, video_id: str) -> Dict[str, Any]:
         """Return the JSON payload from ``biliup show <BV…>``."""
         self._ensure_logged_in()
@@ -901,44 +963,50 @@ class BiliupClient:
         page: int = 1,
         page_size: int = 20,
     ) -> List[Dict[str, Any]]:
-        """Fetch comments via ``biliup comments`` and parse its text blocks."""
-        self._ensure_logged_in()
+        """Fetch public video comments via `/x/v2/reply` (no login required)."""
         bvid = _normalize_bvid(video_id)
-        out = self._run(
-            [
-                "comments", bvid,
-                "--sort", str(int(sort)),
-                "--pn", str(max(1, int(page))),
-                "--ps", str(max(1, int(page_size))),
-            ],
-            capture=True,
-            timeout=60,
+        info = self.video_info(bvid)
+        try:
+            aid = int(info.get("aid"))
+        except (TypeError, ValueError) as e:
+            raise BiliupError(f"Video not found: {bvid}") from e
+        data = self._web_get(
+            "/x/v2/reply",
+            params={
+                "type": 1,
+                "oid": aid,
+                "sort": 2 if int(sort) == 2 else 0,
+                "pn": max(1, int(page)),
+                "ps": max(1, int(page_size)),
+            },
         )
+        replies = data.get("replies") if isinstance(data, dict) else None
+        if not isinstance(replies, list):
+            return []
         comments: List[Dict[str, Any]] = []
-        current: Optional[Dict[str, Any]] = None
-        for line in out.splitlines():
-            match = COMMENT_HEADER_RE.match(line)
-            if match:
-                if current is not None:
-                    comments.append(current)
-                current = {
-                    "rpid": int(match.group(1)),
-                    "uname": match.group(2).strip(),
-                    "message": "",
-                }
+        for reply in replies:
+            if not isinstance(reply, dict):
                 continue
-            if current is None:
+            rpid = reply.get("rpid")
+            try:
+                rpid_int = int(rpid)
+            except (TypeError, ValueError):
                 continue
-            if not line.strip():
-                if current["message"]:
-                    comments.append(current)
-                    current = None
-                continue
-            current["message"] = (
-                f"{current['message']}\n{line}" if current["message"] else line
+            member = reply.get("member")
+            content = reply.get("content")
+            uname = (
+                str(member.get("uname") or "").strip()
+                if isinstance(member, dict)
+                else ""
             )
-        if current is not None:
-            comments.append(current)
+            message = (
+                str(content.get("message") or "").strip()
+                if isinstance(content, dict)
+                else ""
+            )
+            comments.append(
+                {"rpid": rpid_int, "uname": uname, "message": message}
+            )
         return comments
 
     def reply(
