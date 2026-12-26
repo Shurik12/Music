@@ -821,15 +821,7 @@ class BiliupClient:
                 "--page", str(page),
                 "--json",
             ]
-            try:
-                out = self._run(args, capture=True, timeout=180)
-            except BiliupError as e:
-                if "unrecognized subcommand" in str(e):
-                    raise BiliupError(
-                        "biliup v1.5.1+ is required for "
-                        "'biliup user videos'; update the biliup CLI"
-                    ) from e
-                raise
+            out = self._run(args, capture=True, timeout=180)
             raw = ANSI_RE.sub("", out).strip()
             if not raw.startswith("{"):
                 match = re.search(r"\{.*\}", raw, re.S)
