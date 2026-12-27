@@ -17,6 +17,7 @@ main.py
   ├── BiliupClient (src/biliup.py) ──► biliup CLI (login/upload/edit/list/comments/reply) + Bilibili web stats API
   ├── XiaoheiheClient (src/xiaoheihe.py) ──► xiaoheihe-cli -f json (browser/QR login, games, reviews, posts, comments)
   ├── LinkedInClient (src/linkedin.py) ──► LinkedIn API (OIDC userinfo + Share on LinkedIn posts, token-only)
+  ├── JobMonitor (src/jobs.py) ──► Telegram t.me/s previews, RemoteOK API, Greenhouse boards
   ├── TelegramClient  (src/telegram.py) ──►  Telegram Bot API (requests) / MTProto proxy (Telethon)
   │
   └── CLI             (src/cli.py)      curses menu loop, dispatches to all clients
@@ -363,6 +364,31 @@ The API has no public endpoints for reading the feed or searching jobs; both
 features are intentionally absent. Proxy follows `_resolve_proxy` (`linkedin.proxy` /
 system proxy / `--no-proxy` / `--proxy-port`).
 
+### src/jobs.py — `JobMonitor`
+
+Read-only vacancy monitor for safe public sources (no logins, no auto-apply).
+Collects from Telegram public channel previews (`t.me/s/<channel>`),
+RemoteOK (`remoteok.com/api`) and Greenhouse public boards
+(`boards-api.greenhouse.io/v1/boards/<board>/jobs`), matches keyword regexes
+(word-boundary, case-insensitive), dedupes by `source:id` in
+`private/jobs/seen.json` and writes `private/jobs/latest.md` and
+`private/jobs/latest.json` (full descriptions, for resume tailoring). Lazy: no
+network call or `requests` import at construction. All settings come from the
+`jobs:` section of `config/config.yaml` with profile-based defaults in code
+(`DEFAULT_KEYWORDS`, `DEFAULT_TELEGRAM_CHANNELS`, `DEFAULT_GREENHOUSE_BOARDS`).
+
+| Method | Purpose |
+|--------|---------|
+| `settings()` | Effective keywords/sources/limits/paths/proxy (local only) |
+| `collect_telegram(session, patterns)` | Parse public channel previews; capped per channel (`limit_per_channel`) |
+| `collect_remoteok(session, patterns)` | RemoteOK JSON; matches title + tags |
+| `collect_greenhouse(session, patterns)` | Public Greenhouse boards; matches job title |
+| `scan()` | Run enabled collectors, update `seen.json`, write `latest.md`/`latest.json`; returns `{new, counts, errors, digest_path, latest_json_path}` |
+
+`parse_telegram_posts(html)` is a module-level HTML parser (regex + `html.unescape`)
+for the preview markup. Proxy follows `_resolve_proxy` (`jobs.proxy` / system
+proxy / `--no-proxy` / `--proxy-port`).
+
 ### src/telegram.py — `TelegramClient`
 
 Telegram client with **two transports behind one API**, used for both
@@ -482,11 +508,14 @@ are independent: different session files, separate connections.
 ### 14. LinkedIn profile & posting
 `CLI.linkedin_set_token` → `LinkedInClient.set_token` validates the pasted Token Generator token with `/v2/userinfo` and writes `linkedin_token.auth` in `config.yaml`; `linkedin_status` shows local metadata and queries the profile; `linkedin_profile` prints `/v2/userinfo` fields; `linkedin_post` previews the text, asks `[y/N]`, then `post_text` calls `/rest/posts` as `urn:li:person:{sub}` and prints the post URN/URL (Telegram notification on success); `linkedin_logout` clears the token block.
 
+### 15. Job Monitor scan
+`CLI.jobs_scan` → `JobMonitor.scan` runs enabled collectors (Telegram public channels, RemoteOK, Greenhouse), filters by keyword regexes, skips IDs already in `private/jobs/seen.json`, records new ones and writes `private/jobs/latest.md` + `latest.json`. Per-source errors are returned in `errors` without aborting the other sources; the CLI prints a summary and the first 20 new items. `jobs_show_digest` prints the last digest; `jobs_settings` prints effective settings. Read-only: no applications are sent.
+
 ## File schemas
 
 | File | Written by | Schema |
 |------|-----------|--------|
-| `config/config.yaml` | user (+ app for `buildin.auth` / `ytmusic.auth` / `google_drive_token.auth` / `youtube_token.auth` / `linkedin_token.auth`) | `yamusic_token`; optional `ytmusic_download_dir: <path>` (YT output root, relative to repo root, default `downloads`), optional `ytmusic:` (`proxy: <url> | system | false` — absent means auto-detect the system proxy, plus the managed `auth` block with the YouTube browser headers), optional `buildin:` (`mcp_url`, managed `auth` with `{access_token, refresh_token, expires_at, client_id, client_secret?, resource, token_endpoint}`), optional `google_drive:` (`client_id`, `client_secret`, `folder`, optional `scopes`, `credentials_file`) plus the managed `google_drive_token:` block (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account}`), optional `telegram:` (`token`, `transport: bot-api | mtproto`, `api_id`, `api_hash`, `phone`, `chats`, `api_base`, `proxy: false | system | <url>`, `proxy_url`, `mtproto: {host, port, secret}`), optional `youtube:` (`client_id`/`client_secret` optional fallback to `google_drive`, `default_privacy`, `category_id`, `scopes`, `credentials_file`, `proxy`) plus managed `youtube_token:` (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account, channel_id}`), optional `biliup:` (`binary`, `cookies`, `default_tid`, `default_copyright`, `submit`, `reply_delay_seconds`, `timeout`, `proxy`), optional `xiaoheihe:` (`binary` default `xiaoheihe-cli`, `session_home` default `config/xiaoheihe`, `timeout` default 120, `login_timeout` default 300, `proxy`), optional `linkedin:` (`scopes`, `version`, `proxy`) plus managed `linkedin_token:` (`auth` with `{access_token, account, sub, email, scopes, obtained_at}`); mode 0600; gitignored |
+| `config/config.yaml` | user (+ app for `buildin.auth` / `ytmusic.auth` / `google_drive_token.auth` / `youtube_token.auth` / `linkedin_token.auth`) | `yamusic_token`; optional `ytmusic_download_dir: <path>` (YT output root, relative to repo root, default `downloads`), optional `ytmusic:` (`proxy: <url> | system | false` — absent means auto-detect the system proxy, plus the managed `auth` block with the YouTube browser headers), optional `buildin:` (`mcp_url`, managed `auth` with `{access_token, refresh_token, expires_at, client_id, client_secret?, resource, token_endpoint}`), optional `google_drive:` (`client_id`, `client_secret`, `folder`, optional `scopes`, `credentials_file`) plus the managed `google_drive_token:` block (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account}`), optional `telegram:` (`token`, `transport: bot-api | mtproto`, `api_id`, `api_hash`, `phone`, `chats`, `api_base`, `proxy: false | system | <url>`, `proxy_url`, `mtproto: {host, port, secret}`), optional `youtube:` (`client_id`/`client_secret` optional fallback to `google_drive`, `default_privacy`, `category_id`, `scopes`, `credentials_file`, `proxy`) plus managed `youtube_token:` (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account, channel_id}`), optional `biliup:` (`binary`, `cookies`, `default_tid`, `default_copyright`, `submit`, `reply_delay_seconds`, `timeout`, `proxy`), optional `xiaoheihe:` (`binary` default `xiaoheihe-cli`, `session_home` default `config/xiaoheihe`, `timeout` default 120, `login_timeout` default 300, `proxy`), optional `linkedin:` (`scopes`, `version`, `proxy`) plus managed `linkedin_token:` (`auth` with `{access_token, account, sub, email, scopes, obtained_at}`), optional `jobs:` (`keywords`, `telegram`, `telegram_channels`, `remoteok`, `greenhouse`, `greenhouse_boards`, `limit_per_source`, `limit_per_channel`, `timeout`, `proxy`); mode 0600; gitignored |
 | `config/ex_config.yaml` | repo | template for the above |
 | `config/browser.json` | `ytmusicapi browser --file config/browser.json` (optional) | legacy ytmusicapi headers-auth file (live cookies; sensitive); used only when `ytmusic.auth` is absent |
 | `config/buildin_music.json` | Buildin menu 6 | `{page_id, database_id}` cache for the `Music Library` page and `Playlists` database; gitignored |

@@ -20,6 +20,7 @@ from .youtube import YouTubeChannelClient, YouTubeChannelError
 from .biliup import BiliupClient, BiliupError
 from .xiaoheihe import XiaoheiheClient, XiaoheiheError
 from .linkedin import LinkedInClient, LinkedInError
+from .jobs import JobMonitor, JobMonitorError
 from .telegram import TelegramClient, TelegramError
 from .telegram_user import TelegramUserClient
 from .telegram_commands import create_handler
@@ -124,6 +125,11 @@ class CLI:
         "Post text",
         "Log out",
     ]
+    JOBS_MENU = [
+        "Scan all sources",
+        "Show last digest",
+        "Show settings",
+    ]
     def __init__(self, yamusic: YaMusicHandle, ytmusic: YTMusicClient,
                  buildin: BuildinClient, args,
                  telegram: Optional[TelegramClient] = None,
@@ -132,7 +138,8 @@ class CLI:
                  youtube_channel: Optional[YouTubeChannelClient] = None,
                  bilibili_channel: Optional[BiliupClient] = None,
                  xiaoheihe: Optional[XiaoheiheClient] = None,
-                 linkedin: Optional[LinkedInClient] = None) -> None:
+                 linkedin: Optional[LinkedInClient] = None,
+                 jobs: Optional[JobMonitor] = None) -> None:
         self.yamusic = yamusic
         self.ytmusic = ytmusic
         self.buildin = buildin
@@ -144,8 +151,9 @@ class CLI:
         self.bilibili_channel = bilibili_channel
         self.xiaoheihe = xiaoheihe
         self.linkedin = linkedin
+        self.jobs = jobs
         self.running = True
-        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram_bot', 'telegram_user', 'gdrive', 'youtube_channel', 'bilibili_channel', 'xiaoheihe' or 'linkedin'
+        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram_bot', 'telegram_user', 'gdrive', 'youtube_channel', 'bilibili_channel', 'xiaoheihe', 'linkedin' or 'jobs'
 
     @staticmethod
     def _select(title: str, items: list[str],
@@ -2707,6 +2715,66 @@ class CLI:
         li.logout()
         print(color.green("LinkedIn token cleared from config."))
 
+    # ------------------------------------------------------------------ Job monitor
+    def _need_jobs(self) -> Optional[JobMonitor]:
+        if self.jobs is None:
+            print(color.red("Job monitor is not available (not initialized)."))
+            return None
+        return self.jobs
+
+    def jobs_scan(self) -> None:
+        jm = self._need_jobs()
+        if jm is None:
+            return
+        print(color.cyan("Scanning job sources (Telegram, RemoteOK, Greenhouse)..."))
+        try:
+            result = jm.scan()
+        except JobMonitorError as e:
+            print(color.red(f"Job scan failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(f"Job scan failed: {type(e).__name__}: {e}"))
+            return
+        counts = ", ".join(f"{name}: {n}" for name, n in result["counts"].items())
+        print(color.green(f"New vacancies: {len(result['new'])} ({counts})"))
+        for item in result["new"][:20]:
+            company = f" — {item['company']}" if item.get("company") else ""
+            print(f"  {color.bold(item['title'])}{company}")
+            if item.get("url"):
+                print(f"    {item['url']}")
+        if len(result["new"]) > 20:
+            print(color.yellow(f"  ... and {len(result['new']) - 20} more"))
+        if result["errors"]:
+            for name, message in result["errors"]:
+                print(color.yellow(f"  source {name} failed: {message}"))
+        print(f"  Digest: {result['digest_path']}")
+
+    def jobs_show_digest(self) -> None:
+        jm = self._need_jobs()
+        if jm is None:
+            return
+        if not jm.digest_path.exists():
+            print(color.yellow("No digest yet — run Scan all sources first."))
+            return
+        print(jm.digest_path.read_text(encoding="utf-8"))
+
+    def jobs_settings(self) -> None:
+        jm = self._need_jobs()
+        if jm is None:
+            return
+        info = jm.settings()
+        print(color.cyan_bold("Job monitor settings"))
+        print(f"  Keywords ({len(info['keywords'])}): {', '.join(info['keywords'])}")
+        print(f"  Telegram: {'on' if info['telegram'] else 'off'} "
+              f"({', '.join(info['telegram_channels'])})")
+        print(f"  RemoteOK: {'on' if info['remoteok'] else 'off'}")
+        print(f"  Greenhouse: {'on' if info['greenhouse'] else 'off'} "
+              f"({', '.join(info['greenhouse_boards'])})")
+        print(f"  Limit per source: {info['limit_per_source']} "
+              f"(Telegram per channel: {info['limit_per_channel']})")
+        print(f"  Seen file: {info['seen_file']}")
+        print(f"  Digest file: {info['digest_file']}")
+
     def run(self) -> None:
         """Main CLI loop"""
         print(color.cyan_bold("  Music Library CLI"))
@@ -2721,7 +2789,7 @@ class CLI:
                                         "Telegram User Account (API)",
                                         "Google Drive", "YouTube Channel",
                                         "Bilibili Channel", "Xiaoheihe",
-                                        "LinkedIn"],
+                                        "LinkedIn", "Job Monitor"],
                                        back_label="Exit")
                     if idx == -1:
                         print("\n" + color.cyan("Goodbye!"))
@@ -2729,7 +2797,8 @@ class CLI:
                         break
                     self.mode = ['ytmusic', 'yamusic', 'buildin', 'telegram_bot',
                                  'telegram_user', 'gdrive', 'youtube_channel',
-                                 'bilibili_channel', 'xiaoheihe', 'linkedin'][idx]
+                                 'bilibili_channel', 'xiaoheihe', 'linkedin',
+                                 'jobs'][idx]
 
                 # YouTube Music mode
                 elif self.mode == 'ytmusic':
@@ -2821,6 +2890,16 @@ class CLI:
                         self.mode = None
                         continue
                     self._dispatch_linkedin(idx)
+
+                # Job Monitor mode
+                elif self.mode == 'jobs':
+                    idx = self._select("Job Monitor",
+                                       self.JOBS_MENU,
+                                       back_label="Back")
+                    if idx == -1:
+                        self.mode = None
+                        continue
+                    self._dispatch_jobs(idx)
 
             except KeyboardInterrupt:
                 print("\n\n" + color.cyan("Goodbye!"))
@@ -2980,6 +3059,16 @@ class CLI:
             self.linkedin_profile,
             self.linkedin_post,
             self.linkedin_logout,
+        ]
+        cmds[idx]()
+        self._pause()
+
+    def _dispatch_jobs(self, idx: int) -> None:
+        assert 0 <= idx < len(self.JOBS_MENU), f"Invalid Job Monitor menu index: {idx}"
+        cmds = [
+            self.jobs_scan,
+            self.jobs_show_digest,
+            self.jobs_settings,
         ]
         cmds[idx]()
         self._pause()

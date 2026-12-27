@@ -253,6 +253,26 @@ Reading the feed or searching jobs is not supported — LinkedIn has no public
 API for that. `linkedin.proxy` uses the same proxy rules as `ytmusic.proxy`
 (`--no-proxy` / `--proxy-port N` also apply).
 
+## Job Monitor mode
+
+Handler: `_dispatch_jobs(idx)` (src/cli.py). Menu items in `CLI.JOBS_MENU`.
+The client is `JobMonitor` (src/jobs.py): read-only scanning of safe public
+sources — Telegram public channels (`t.me/s/<channel>`), RemoteOK API and
+Greenhouse public boards; no logins, no auto-apply. Settings live in the
+`jobs:` section of `config/config.yaml` with profile-based defaults in code
+(keywords, channels, boards, limits, timeout, proxy). State is stored under
+`private/jobs/` (gitignored).
+
+| # | Action | Implementation | Side effects / notes |
+|---|--------|----------------|----------------------|
+| 1 | Scan all sources | `jobs_scan` → `JobMonitor.scan()` | Fetches enabled sources, filters by keywords, dedupes against `private/jobs/seen.json`, writes `private/jobs/latest.md` + `latest.json` |
+| 2 | Show last digest | `jobs_show_digest` → prints `latest.md` | Read-only |
+| 3 | Show settings | `jobs_settings` → `settings()` | Read-only: effective keywords, sources, limits, paths |
+
+Per-source failures are reported without aborting other sources. `jobs.proxy`
+uses the same proxy rules as `ytmusic.proxy` (`--no-proxy` / `--proxy-port N`
+also apply).
+
 ## Direct file outputs
 
 All paths are relative to the repository root (see `src/paths.py`).
@@ -275,6 +295,7 @@ All paths are relative to the repository root (see `src/paths.py`).
 | Bilibili Channel 1 | `config/biliup_cookies.json` (biliup session cookies, mode 0600, gitignored) |
 | Xiaoheihe 1 | `config/xiaoheihe/session.json` (xiaoheihe-cli session cookies, mode 0700 dir / 0600 file, gitignored) |
 | LinkedIn 1 | `config/config.yaml` (`linkedin_token` block) |
+| Job Monitor 1 | `private/jobs/seen.json`, `private/jobs/latest.md`, `private/jobs/latest.json` (gitignored) |
 | Google Drive 5 | Files/folders in the configured Google Drive folder (remote) |
 | every run | `logs/music_api_<timestamp>.log` |
 
