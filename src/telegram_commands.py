@@ -56,21 +56,31 @@ class _TelegramDispatch:
         return "👋 Music bot is connected.\n\n" + self.cmd_help(update)
 
     def cmd_help(self, update: Dict[str, Any]) -> str:
-        return (
-            "Music bot commands\n"
-            "\n"
-            "• /start — connect / show this message\n"
-            "• /help — this message\n"
-            "• /status — bot + library summary\n"
-            "• /playlists — list YouTube Music playlists\n"
-            "• /ya — list Yandex Music playlists\n"
-            "• /transfer — liked tracks: Yandex → YouTube (destructive, slow)\n"
-            "• /download — download all YouTube playlists (slow)\n"
-            "• /yadownload — download all Yandex playlists (slow)\n"
-            "• /liked — download Yandex liked tracks (slow)\n"
-            "• /maps — export playlist maps to Buildin\n"
-            "• /notify <text> — broadcast a message to all chats\n"
-        )
+        lines = [
+            "Music bot commands",
+            "",
+            "• /start — connect / show this message",
+            "• /help — this message",
+            "• /status — bot + library summary",
+        ]
+        if self.yamusic is not None:
+            lines.append("• /ya — list Yandex Music playlists")
+        if self.ytmusic is not None:
+            lines.append("• /playlists — list YouTube Music playlists")
+        if self.yamusic is not None and self.ytmusic is not None:
+            lines.append("• /transfer — liked tracks: Yandex → YouTube (destructive, slow)")
+        if self.yamusic is not None:
+            lines.extend([
+                "• /yadownload — download all Yandex playlists (slow)",
+                "• /liked — download Yandex liked tracks (slow)",
+            ])
+        if self.ytmusic is not None:
+            lines.append("• /download — download all YouTube playlists (slow)")
+        lines.extend([
+            "• /maps — export playlist maps to Buildin",
+            "• /notify <text> — broadcast a message to all chats",
+        ])
+        return "\n".join(lines)
 
     def cmd_status(self, update: Dict[str, Any]) -> str:
         info = self.tg.status()
@@ -80,19 +90,27 @@ class _TelegramDispatch:
             f"{info['allow'] if info['allow'] else 'anyone (open)'}",
             f"  proxy: {'on' if info['proxy'] else 'off'}",
         ]
-        try:
-            yt = self.ytmusic.get_playlists()
-            lines.append(f"🎵 YouTube Music playlists: {len(yt)}")
-        except Exception as e:
-            lines.append(f"🎵 YouTube Music: {e}")
-        try:
-            ya = self.yamusic.get_playlists()
-            lines.append(f"🎵 Yandex Music playlists: {len(ya)}")
-        except Exception as e:
-            lines.append(f"🎵 Yandex Music: {e}")
+        if self.ytmusic is None:
+            lines.append("🎵 YouTube Music: not configured (no ytmusic.auth)")
+        else:
+            try:
+                yt = self.ytmusic.get_playlists()
+                lines.append(f"🎵 YouTube Music playlists: {len(yt)}")
+            except Exception as e:
+                lines.append(f"🎵 YouTube Music: {e}")
+        if self.yamusic is None:
+            lines.append("🎵 Yandex Music: not configured (no yamusic_token)")
+        else:
+            try:
+                ya = self.yamusic.get_playlists()
+                lines.append(f"🎵 Yandex Music playlists: {len(ya)}")
+            except Exception as e:
+                lines.append(f"🎵 Yandex Music: {e}")
         return "\n".join(lines)
 
     def cmd_playlists(self, update: Dict[str, Any]) -> str:
+        if self.ytmusic is None:
+            return "❌ YouTube Music is not configured (no ytmusic.auth)."
         try:
             playlists = self.ytmusic.get_playlists()
         except Exception as e:
@@ -105,6 +123,8 @@ class _TelegramDispatch:
         return "\n".join(lines[:40])
 
     def cmd_ya(self, update: Dict[str, Any]) -> str:
+        if self.yamusic is None:
+            return "❌ Yandex Music is not configured (no yamusic_token)."
         try:
             playlists = self.yamusic.get_playlists()
         except Exception as e:
@@ -117,6 +137,10 @@ class _TelegramDispatch:
         return "\n".join(lines[:40])
 
     def cmd_transfer(self, update: Dict[str, Any]) -> str:
+        if self.yamusic is None:
+            return "❌ Yandex Music is not configured (no yamusic_token)."
+        if self.ytmusic is None:
+            return "❌ YouTube Music is not configured (no ytmusic.auth)."
         chat_id = self._chat_of(update)
         self._to_chat(chat_id, "🚀 Starting transfer: Yandex liked → YouTube Music…")
         start = time.time()
@@ -142,6 +166,8 @@ class _TelegramDispatch:
             return f"❌ Transfer failed: {e}"
 
     def cmd_download(self, update: Dict[str, Any]) -> str:
+        if self.ytmusic is None:
+            return "❌ YouTube Music is not configured (no ytmusic.auth)."
         chat_id = self._chat_of(update)
         self._to_chat(chat_id, "⬇️ Downloading all YouTube Music playlists… (long)")
         start = time.time()
@@ -152,6 +178,8 @@ class _TelegramDispatch:
             return f"❌ Download failed: {e}"
 
     def cmd_yadownload(self, update: Dict[str, Any]) -> str:
+        if self.yamusic is None:
+            return "❌ Yandex Music is not configured (no yamusic_token)."
         chat_id = self._chat_of(update)
         self._to_chat(chat_id, "⬇️ Downloading all Yandex Music playlists… (long)")
         start = time.time()
@@ -162,6 +190,8 @@ class _TelegramDispatch:
             return f"❌ Download failed: {e}"
 
     def cmd_liked(self, update: Dict[str, Any]) -> str:
+        if self.yamusic is None:
+            return "❌ Yandex Music is not configured (no yamusic_token)."
         chat_id = self._chat_of(update)
         self._to_chat(chat_id, "⬇️ Downloading Yandex liked tracks… (long)")
         start = time.time()
