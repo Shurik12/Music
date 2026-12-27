@@ -16,6 +16,7 @@ main.py
   ├── YouTubeChannelClient (src/youtube.py) ──► YouTube Data API v3 (OAuth 2.0, channel uploads/playlists)
   ├── BiliupClient (src/biliup.py) ──► biliup CLI (login/upload/edit/list/comments/reply) + Bilibili web stats API
   ├── XiaoheiheClient (src/xiaoheihe.py) ──► xiaoheihe-cli -f json (browser/QR login, games, reviews, posts, comments)
+  ├── LinkedInClient (src/linkedin.py) ──► LinkedIn API (OIDC userinfo + Share on LinkedIn posts, token-only)
   ├── TelegramClient  (src/telegram.py) ──►  Telegram Bot API (requests) / MTProto proxy (Telethon)
   │
   └── CLI             (src/cli.py)      curses menu loop, dispatches to all clients
@@ -339,6 +340,29 @@ turned into `XiaoheiheError(code, exit_code)` with hints for `auth`, `captcha`,
 system proxy / `--no-proxy` / `--proxy-port`) and is exported to the subprocess
 as `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (cleared when direct).
 
+### src/linkedin.py — `LinkedInClient`
+
+Token-only LinkedIn integration (personal member account, no OAuth redirect
+flow). The member access token is generated in the LinkedIn Developer Portal
+(OAuth 2.0 tools → Create token) with the scopes
+`openid profile email w_member_social` and stored in the app-managed
+`linkedin_token` block of `config/config.yaml`. Standard self-serve apps get no
+refresh token; tokens live ~60 days and are regenerated in the portal.
+`LINKEDIN_ACCESS_TOKEN` overrides the stored token. Lazy: no network call or
+`requests` import at import/construction.
+
+| Method | Purpose |
+|--------|---------|
+| `is_authorized()` / `status()` | Local state only: token presence, account/sub/email metadata, scopes, API version, config path |
+| `set_token(token)` | Validate a pasted token with `GET /v2/userinfo`, save it plus name/sub/email to `linkedin_token.auth` |
+| `profile()` | `GET https://api.linkedin.com/v2/userinfo` — OIDC lite profile (`sub`, `name`, `email`, `picture`, …) |
+| `post_text(text, visibility="PUBLIC")` | `POST https://api.linkedin.com/rest/posts` as `urn:li:person:{sub}` (text ≤ 3000 chars, `LinkedIn-Version` header, `x-restli-id` returned as the post URN) |
+| `logout()` | Clear the managed `linkedin_token` block (no server-side revoke) |
+
+The API has no public endpoints for reading the feed or searching jobs; both
+features are intentionally absent. Proxy follows `_resolve_proxy` (`linkedin.proxy` /
+system proxy / `--no-proxy` / `--proxy-port`).
+
 ### src/telegram.py — `TelegramClient`
 
 Telegram client with **two transports behind one API**, used for both
@@ -455,11 +479,14 @@ are independent: different session files, separate connections.
 ### 13. Xiaoheihe via xiaoheihe-cli
 `CLI.xiaoheihe_login` → `XiaoheiheClient.login` runs `xiaoheihe-cli -f json login` with method-specific flags (`--browser` + optional browser name, plain `login` for QR, or `--cookie-file <path>`), inherits stderr so browser/QR prompts are visible, and stores the session under `config/xiaoheihe/session.json` via `XHH_OPERATOR_HOME`. Read commands (`games`, `review list/get`, `feed`, `profile`, `search`, `post get`, `comment list`) and writes (`review create/edit/delete`, `comment create/reply`, `post create/edit/delete`) map to the corresponding JSON CLI subcommands; the CLI handler previews every write with `--dry-run` and asks `[y/N]` before the real call. Post IDs/URLs are normalized (`.../link/<id>` → `<id>`). Replies target a comment either by explicit `reply-id` + `root-id` or by unique full comment text (`--target-text`). The result keeps the upstream `accepted`/`verified` distinction; a missing read-back verification is reported as a warning and never retried automatically. Successful writes send a Telegram notification when configured. Logout deletes the local session via `xiaoheihe-cli -f json logout`.
 
+### 14. LinkedIn profile & posting
+`CLI.linkedin_set_token` → `LinkedInClient.set_token` validates the pasted Token Generator token with `/v2/userinfo` and writes `linkedin_token.auth` in `config.yaml`; `linkedin_status` shows local metadata and queries the profile; `linkedin_profile` prints `/v2/userinfo` fields; `linkedin_post` previews the text, asks `[y/N]`, then `post_text` calls `/rest/posts` as `urn:li:person:{sub}` and prints the post URN/URL (Telegram notification on success); `linkedin_logout` clears the token block.
+
 ## File schemas
 
 | File | Written by | Schema |
 |------|-----------|--------|
-| `config/config.yaml` | user (+ app for `buildin.auth` / `ytmusic.auth` / `google_drive_token.auth` / `youtube_token.auth`) | `yamusic_token`; optional `ytmusic_download_dir: <path>` (YT output root, relative to repo root, default `downloads`), optional `ytmusic:` (`proxy: <url> | system | false` — absent means auto-detect the system proxy, plus the managed `auth` block with the YouTube browser headers), optional `buildin:` (`mcp_url`, managed `auth` with `{access_token, refresh_token, expires_at, client_id, client_secret?, resource, token_endpoint}`), optional `google_drive:` (`client_id`, `client_secret`, `folder`, optional `scopes`, `credentials_file`) plus the managed `google_drive_token:` block (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account}`), optional `telegram:` (`token`, `transport: bot-api | mtproto`, `api_id`, `api_hash`, `phone`, `chats`, `api_base`, `proxy: false | system | <url>`, `proxy_url`, `mtproto: {host, port, secret}`), optional `youtube:` (`client_id`/`client_secret` optional fallback to `google_drive`, `default_privacy`, `category_id`, `scopes`, `credentials_file`, `proxy`) plus managed `youtube_token:` (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account, channel_id}`), optional `biliup:` (`binary`, `cookies`, `default_tid`, `default_copyright`, `submit`, `reply_delay_seconds`, `timeout`, `proxy`), optional `xiaoheihe:` (`binary` default `xiaoheihe-cli`, `session_home` default `config/xiaoheihe`, `timeout` default 120, `login_timeout` default 300, `proxy`); mode 0600; gitignored |
+| `config/config.yaml` | user (+ app for `buildin.auth` / `ytmusic.auth` / `google_drive_token.auth` / `youtube_token.auth` / `linkedin_token.auth`) | `yamusic_token`; optional `ytmusic_download_dir: <path>` (YT output root, relative to repo root, default `downloads`), optional `ytmusic:` (`proxy: <url> | system | false` — absent means auto-detect the system proxy, plus the managed `auth` block with the YouTube browser headers), optional `buildin:` (`mcp_url`, managed `auth` with `{access_token, refresh_token, expires_at, client_id, client_secret?, resource, token_endpoint}`), optional `google_drive:` (`client_id`, `client_secret`, `folder`, optional `scopes`, `credentials_file`) plus the managed `google_drive_token:` block (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account}`), optional `telegram:` (`token`, `transport: bot-api | mtproto`, `api_id`, `api_hash`, `phone`, `chats`, `api_base`, `proxy: false | system | <url>`, `proxy_url`, `mtproto: {host, port, secret}`), optional `youtube:` (`client_id`/`client_secret` optional fallback to `google_drive`, `default_privacy`, `category_id`, `scopes`, `credentials_file`, `proxy`) plus managed `youtube_token:` (`auth` with `{token, refresh_token, token_uri, client_id, client_secret, scopes, universe_domain, expiry, account, channel_id}`), optional `biliup:` (`binary`, `cookies`, `default_tid`, `default_copyright`, `submit`, `reply_delay_seconds`, `timeout`, `proxy`), optional `xiaoheihe:` (`binary` default `xiaoheihe-cli`, `session_home` default `config/xiaoheihe`, `timeout` default 120, `login_timeout` default 300, `proxy`), optional `linkedin:` (`scopes`, `version`, `proxy`) plus managed `linkedin_token:` (`auth` with `{access_token, account, sub, email, scopes, obtained_at}`); mode 0600; gitignored |
 | `config/ex_config.yaml` | repo | template for the above |
 | `config/browser.json` | `ytmusicapi browser --file config/browser.json` (optional) | legacy ytmusicapi headers-auth file (live cookies; sensitive); used only when `ytmusic.auth` is absent |
 | `config/buildin_music.json` | Buildin menu 6 | `{page_id, database_id}` cache for the `Music Library` page and `Playlists` database; gitignored |

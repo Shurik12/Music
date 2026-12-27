@@ -18,6 +18,7 @@ from src import (
     YouTubeChannelClient,
     BiliupClient,
     XiaoheiheClient,
+    LinkedInClient,
     CLI
 )
 from src.buildin import DEFAULT_MCP_URL
@@ -242,12 +243,34 @@ def main() -> None:
              else "xiaoheihe-cli not found / not configured"),
         )
 
+        # LinkedIn (token-only member API: OIDC profile + Share on LinkedIn).
+        # Lazy: no network calls until a LinkedIn menu action runs; the token
+        # lives in the managed `linkedin_token` block of config.yaml.
+        linkedin_config = config.get("linkedin") or {}
+        if not isinstance(linkedin_config, dict):
+            raise ValueError("config 'linkedin' section must be a mapping")
+        linkedin_proxy = _resolve_proxy(linkedin_config, args, "linkedin")
+        logger.info(
+            "LinkedIn proxy: %s", linkedin_proxy or "none (direct connection)"
+        )
+        linkedin_client = LinkedInClient(
+            linkedin_config,
+            config_path=paths.resolve_config(args.config),
+            proxy=linkedin_proxy,
+        )
+        logger.info(
+            "LinkedIn: %s",
+            "authorized" if linkedin_client.is_authorized()
+            else "not authorized (set an access token from Developer Portal)",
+        )
+
         # Start CLI interface
         cli = CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user,
                   google_drive=google_drive,
                   youtube_channel=youtube_channel,
                   bilibili_channel=biliup_client,
-                  xiaoheihe=xiaoheihe_client)
+                  xiaoheihe=xiaoheihe_client,
+                  linkedin=linkedin_client)
         cli.run()
         
         logger.info("Transfer completed successfully")
