@@ -18,6 +18,8 @@ from src import (
     YouTubeChannelClient,
     BiliupClient,
     XiaoheiheClient,
+    LinkedInClient,
+    JobMonitor,
     CLI
 )
 from src.buildin import DEFAULT_MCP_URL
@@ -262,12 +264,56 @@ def main() -> None:
              else "xiaoheihe-cli not found / not configured"),
         )
 
+        # LinkedIn (token-only member API: OIDC profile + Share on LinkedIn).
+        # Lazy: no network calls until a LinkedIn menu action runs; the token
+        # lives in the managed `linkedin_token` block of config.yaml.
+        linkedin_config = config.get("linkedin") or {}
+        if not isinstance(linkedin_config, dict):
+            raise ValueError("config 'linkedin' section must be a mapping")
+        linkedin_proxy = _resolve_proxy(linkedin_config, args, "linkedin")
+        logger.info(
+            "LinkedIn proxy: %s", linkedin_proxy or "none (direct connection)"
+        )
+        linkedin_client = LinkedInClient(
+            linkedin_config,
+            config_path=paths.resolve_config(args.config),
+            proxy=linkedin_proxy,
+        )
+        logger.info(
+            "LinkedIn: %s",
+            "authorized" if linkedin_client.is_authorized()
+            else "not authorized (set an access token from Developer Portal)",
+        )
+
+        # Job monitor (Telegram public channels, RemoteOK, Greenhouse).
+        # Lazy: no network calls until a Job Monitor menu action runs.
+        jobs_config = config.get("jobs") or {}
+        if not isinstance(jobs_config, dict):
+            raise ValueError("config 'jobs' section must be a mapping")
+        jobs_proxy = _resolve_proxy(jobs_config, args, "jobs")
+        logger.info(
+            "Job monitor proxy: %s", jobs_proxy or "none (direct connection)"
+        )
+        job_monitor = JobMonitor(
+            jobs_config,
+            config_path=paths.resolve_config(args.config),
+            proxy=jobs_proxy,
+        )
+        logger.info(
+            "Job monitor: %d keywords, %d Telegram channels, %d Greenhouse boards",
+            len(job_monitor.keywords),
+            len(job_monitor.telegram_channels),
+            len(job_monitor.greenhouse_boards),
+        )
+
         # Start CLI interface
         cli = CLI(yamusic, ytmusic, buildin, args, telegram, telegram_user,
                   google_drive=google_drive,
                   youtube_channel=youtube_channel,
                   bilibili_channel=biliup_client,
                   xiaoheihe=xiaoheihe_client,
+                  linkedin=linkedin_client,
+                  jobs=job_monitor,
                   download_dir=str(ytmusic_download_dir))
         cli.run()
         

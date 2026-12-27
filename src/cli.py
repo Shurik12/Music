@@ -19,6 +19,8 @@ from .googledrive import FOLDER_MIME, GoogleDriveClient, GoogleDriveError
 from .youtube import YouTubeChannelClient, YouTubeChannelError
 from .biliup import BiliupClient, BiliupError
 from .xiaoheihe import XiaoheiheClient, XiaoheiheError
+from .linkedin import LinkedInClient, LinkedInError
+from .jobs import JobMonitor, JobMonitorError
 from .telegram import TelegramClient, TelegramError
 from .telegram_user import TelegramUserClient
 from .telegram_commands import create_handler
@@ -116,6 +118,18 @@ class CLI:
         "Publish / edit / delete post",
         "Log out (delete session)",
     ]
+    LINKEDIN_MENU = [
+        "Set access token",
+        "Status",
+        "Profile",
+        "Post text",
+        "Log out",
+    ]
+    JOBS_MENU = [
+        "Scan all sources",
+        "Show last digest",
+        "Show settings",
+    ]
     def __init__(self, yamusic: Optional[YaMusicHandle],
                  ytmusic: Optional[YTMusicClient],
                  buildin: BuildinClient, args,
@@ -125,6 +139,8 @@ class CLI:
                  youtube_channel: Optional[YouTubeChannelClient] = None,
                  bilibili_channel: Optional[BiliupClient] = None,
                  xiaoheihe: Optional[XiaoheiheClient] = None,
+                 linkedin: Optional[LinkedInClient] = None,
+                 jobs: Optional[JobMonitor] = None,
                  download_dir: Optional[str] = None) -> None:
         self.yamusic = yamusic
         self.ytmusic = ytmusic
@@ -140,8 +156,10 @@ class CLI:
         self.youtube_channel = youtube_channel
         self.bilibili_channel = bilibili_channel
         self.xiaoheihe = xiaoheihe
+        self.linkedin = linkedin
+        self.jobs = jobs
         self.running = True
-        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram_bot', 'telegram_user', 'gdrive', 'youtube_channel', 'bilibili_channel' or 'xiaoheihe'
+        self.mode: Optional[str] = None  # 'ytmusic', 'yamusic', 'buildin', 'telegram_bot', 'telegram_user', 'gdrive', 'youtube_channel', 'bilibili_channel', 'xiaoheihe', 'linkedin' or 'jobs'
 
     @staticmethod
     def _select(title: str, items: list[str],
@@ -2630,6 +2648,169 @@ class CLI:
             return
         print(color.green("Xiaoheihe local session deleted."))
 
+    # ------------------------------------------------------------------ LinkedIn
+    def _need_linkedin(self) -> Optional[LinkedInClient]:
+        if self.linkedin is None:
+            print(color.red("LinkedIn is not available (not initialized)."))
+            return None
+        return self.linkedin
+
+    def linkedin_set_token(self) -> None:
+        li = self._need_linkedin()
+        if li is None:
+            return
+        token = input(
+            "LinkedIn access token (Developer Portal → OAuth 2.0 tools): "
+        ).strip()
+        if not token:
+            print(color.yellow("No token given."))
+            return
+        try:
+            data = li.set_token(token)
+        except LinkedInError as e:
+            print(color.red(f"LinkedIn token check failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(f"LinkedIn token check failed: {type(e).__name__}: {e}"))
+            return
+        name = data.get("name") or data.get("sub") or "your account"
+        print(color.green(f"LinkedIn token saved for {name}."))
+
+    def linkedin_status(self) -> None:
+        li = self._need_linkedin()
+        if li is None:
+            return
+        info = li.status()
+        print(color.cyan_bold("LinkedIn"))
+        print(f"  Authorized: {color.green('yes') if info['authorized'] else color.yellow('no')}")
+        if info.get("account"):
+            print(f"  Account: {info['account']}")
+        if info.get("sub"):
+            print(f"  Member ID: {info['sub']}")
+        if info.get("email"):
+            print(f"  Email: {info['email']}")
+        print(f"  Scopes: {', '.join(info.get('scopes') or [])}")
+        if info.get("obtained_at"):
+            print(f"  Token set: {info['obtained_at']}")
+        print(f"  API version: {info['version']}")
+        print(f"  Config file: {info['config_file']}")
+        if not info["authorized"]:
+            return
+        try:
+            profile = li.profile()
+        except Exception as e:
+            print(color.yellow(f"  (could not query LinkedIn: {e})"))
+            return
+        print(f"  Profile: {profile.get('name') or '?'} <{profile.get('email') or 'no email'}>")
+
+    def linkedin_profile(self) -> None:
+        li = self._need_linkedin()
+        if li is None:
+            return
+        try:
+            profile = li.profile()
+        except LinkedInError as e:
+            print(color.red(f"LinkedIn profile failed: {e}"))
+            return
+        print(color.cyan_bold("LinkedIn profile"))
+        for key in ("sub", "name", "given_name", "family_name", "email",
+                    "email_verified", "locale", "picture"):
+            if profile.get(key) not in (None, ""):
+                print(f"  {key}: {profile[key]}")
+
+    def linkedin_post(self) -> None:
+        li = self._need_linkedin()
+        if li is None:
+            return
+        text = input(color.bold("Post text: ")).strip()
+        if not text:
+            print(color.yellow("No text given."))
+            return
+        print(color.cyan("Preview:"))
+        print(text)
+        if input("Publish this post to LinkedIn? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        try:
+            result = li.post_text(text)
+        except LinkedInError as e:
+            print(color.red(f"LinkedIn post failed: {e}"))
+            return
+        print(color.green(f"Post published: {result.get('id') or '?'}"))
+        if result.get("url"):
+            print(f"  {result['url']}")
+        self._notify_telegram(f"💼 LinkedIn: post published {result.get('url') or ''}".strip())
+
+    def linkedin_logout(self) -> None:
+        li = self._need_linkedin()
+        if li is None:
+            return
+        if input("Clear the stored LinkedIn token? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+        li.logout()
+        print(color.green("LinkedIn token cleared from config."))
+
+    # ------------------------------------------------------------------ Job monitor
+    def _need_jobs(self) -> Optional[JobMonitor]:
+        if self.jobs is None:
+            print(color.red("Job monitor is not available (not initialized)."))
+            return None
+        return self.jobs
+
+    def jobs_scan(self) -> None:
+        jm = self._need_jobs()
+        if jm is None:
+            return
+        print(color.cyan("Scanning job sources (Telegram, RemoteOK, Greenhouse)..."))
+        try:
+            result = jm.scan()
+        except JobMonitorError as e:
+            print(color.red(f"Job scan failed: {e}"))
+            return
+        except Exception as e:
+            print(color.red(f"Job scan failed: {type(e).__name__}: {e}"))
+            return
+        counts = ", ".join(f"{name}: {n}" for name, n in result["counts"].items())
+        print(color.green(f"New vacancies: {len(result['new'])} ({counts})"))
+        for item in result["new"][:20]:
+            company = f" — {item['company']}" if item.get("company") else ""
+            print(f"  {color.bold(item['title'])}{company}")
+            if item.get("url"):
+                print(f"    {item['url']}")
+        if len(result["new"]) > 20:
+            print(color.yellow(f"  ... and {len(result['new']) - 20} more"))
+        if result["errors"]:
+            for name, message in result["errors"]:
+                print(color.yellow(f"  source {name} failed: {message}"))
+        print(f"  Digest: {result['digest_path']}")
+
+    def jobs_show_digest(self) -> None:
+        jm = self._need_jobs()
+        if jm is None:
+            return
+        if not jm.digest_path.exists():
+            print(color.yellow("No digest yet — run Scan all sources first."))
+            return
+        print(jm.digest_path.read_text(encoding="utf-8"))
+
+    def jobs_settings(self) -> None:
+        jm = self._need_jobs()
+        if jm is None:
+            return
+        info = jm.settings()
+        print(color.cyan_bold("Job monitor settings"))
+        print(f"  Keywords ({len(info['keywords'])}): {', '.join(info['keywords'])}")
+        print(f"  Telegram: {'on' if info['telegram'] else 'off'} "
+              f"({', '.join(info['telegram_channels'])})")
+        print(f"  RemoteOK: {'on' if info['remoteok'] else 'off'}")
+        print(f"  Greenhouse: {'on' if info['greenhouse'] else 'off'} "
+              f"({', '.join(info['greenhouse_boards'])})")
+        print(f"  Limit per source: {info['limit_per_source']} "
+              f"(Telegram per channel: {info['limit_per_channel']})")
+        print(f"  Seen file: {info['seen_file']}")
+        print(f"  Digest file: {info['digest_file']}")
+
     def run(self) -> None:
         """Main CLI loop"""
         print(color.cyan_bold("  Music Library CLI"))
@@ -2648,12 +2829,14 @@ class CLI:
                         labels.append("Yandex Music")
                     modes.extend(['buildin', 'telegram_bot',
                                   'telegram_user', 'gdrive', 'youtube_channel',
-                                  'bilibili_channel', 'xiaoheihe'])
+                                  'bilibili_channel', 'xiaoheihe',
+                                  'linkedin', 'jobs'])
                     labels.extend(["Buildin AI",
                                    "Telegram Bot (Bot API)",
                                    "Telegram User Account (API)",
                                    "Google Drive", "YouTube Channel",
-                                   "Bilibili Channel", "Xiaoheihe"])
+                                   "Bilibili Channel", "Xiaoheihe",
+                                   "LinkedIn", "Job Monitor"])
                     if not modes:
                         print(color.yellow(
                             "No services are configured. Add credentials to "
@@ -2749,6 +2932,26 @@ class CLI:
                         self.mode = None
                         continue
                     self._dispatch_xiaoheihe(idx)
+
+                # LinkedIn mode
+                elif self.mode == 'linkedin':
+                    idx = self._select("LinkedIn",
+                                       self.LINKEDIN_MENU,
+                                       back_label="Back")
+                    if idx == -1:
+                        self.mode = None
+                        continue
+                    self._dispatch_linkedin(idx)
+
+                # Job Monitor mode
+                elif self.mode == 'jobs':
+                    idx = self._select("Job Monitor",
+                                       self.JOBS_MENU,
+                                       back_label="Back")
+                    if idx == -1:
+                        self.mode = None
+                        continue
+                    self._dispatch_jobs(idx)
 
             except KeyboardInterrupt:
                 print("\n\n" + color.cyan("Goodbye!"))
@@ -2902,6 +3105,28 @@ class CLI:
             self.xiaoheihe_comment,
             self.xiaoheihe_post_write,
             self.xiaoheihe_logout,
+        ]
+        cmds[idx]()
+        self._pause()
+
+    def _dispatch_linkedin(self, idx: int) -> None:
+        assert 0 <= idx < len(self.LINKEDIN_MENU), f"Invalid LinkedIn menu index: {idx}"
+        cmds = [
+            self.linkedin_set_token,
+            self.linkedin_status,
+            self.linkedin_profile,
+            self.linkedin_post,
+            self.linkedin_logout,
+        ]
+        cmds[idx]()
+        self._pause()
+
+    def _dispatch_jobs(self, idx: int) -> None:
+        assert 0 <= idx < len(self.JOBS_MENU), f"Invalid Job Monitor menu index: {idx}"
+        cmds = [
+            self.jobs_scan,
+            self.jobs_show_digest,
+            self.jobs_settings,
         ]
         cmds[idx]()
         self._pause()

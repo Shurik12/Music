@@ -10,6 +10,8 @@ from src.googledrive import GoogleDriveClient, GoogleDriveError
 from src.youtube import YouTubeChannelClient, YouTubeChannelError
 from src.biliup import BiliupClient, BiliupError
 from src.xiaoheihe import XiaoheiheClient, XiaoheiheError
+from src.linkedin import LinkedInClient, LinkedInError
+from src.jobs import JobMonitor, JobMonitorError
 from src.telegram import TelegramClient, TelegramError
 from src.telegram_user import TelegramUserClient
 from src.telegram_commands import create_handler
@@ -34,6 +36,10 @@ __all__ = [
     'BiliupError',
     'XiaoheiheClient',
     'XiaoheiheError',
+    'LinkedInClient',
+    'LinkedInError',
+    'JobMonitor',
+    'JobMonitorError',
     'TelegramClient',
     'TelegramError',
     'TelegramUserClient',

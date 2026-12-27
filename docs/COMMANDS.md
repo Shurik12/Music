@@ -231,6 +231,48 @@ before resubmitting. `xiaoheihe.proxy` uses the same proxy rules as
 `ytmusic.proxy` (`--no-proxy` / `--proxy-port N` also apply) and is exported to
 the subprocess as `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`.
 
+## LinkedIn mode
+
+Handler: `_dispatch_linkedin(idx)` (src/cli.py). Menu items in
+`CLI.LINKEDIN_MENU`. The client is `LinkedInClient` (src/linkedin.py): a
+token-only member API client (no OAuth redirect flow). The access token is
+generated in the LinkedIn Developer Portal → OAuth 2.0 tools with scopes
+`openid profile email w_member_social` and stored in the managed
+`linkedin_token` block of `config/config.yaml` (gitignored). Startup makes no
+network call.
+
+| # | Action | Implementation | Side effects / notes |
+|---|--------|----------------|----------------------|
+| 1 | Set access token | `linkedin_set_token` → `set_token()` | Prompts for the pasted token, validates it with `/v2/userinfo`, stores `linkedin_token.auth` |
+| 2 | Status | `linkedin_status` → `status()` / `profile()` | Local token metadata + online profile check |
+| 3 | Profile | `linkedin_profile` → `profile()` | Prints OIDC userinfo (`sub`, `name`, `email`, `picture`, …) |
+| 4 | Post text | `linkedin_post` → `post_text()` | Shows preview, requires `[y/N]`, then publishes via `/rest/posts` as `urn:li:person:{sub}` (≤ 3000 chars); Telegram notification on success |
+| 5 | Log out | `linkedin_logout` → `logout()` | Asks `[y/N]`, then clears the local `linkedin_token` block |
+
+Reading the feed or searching jobs is not supported — LinkedIn has no public
+API for that. `linkedin.proxy` uses the same proxy rules as `ytmusic.proxy`
+(`--no-proxy` / `--proxy-port N` also apply).
+
+## Job Monitor mode
+
+Handler: `_dispatch_jobs(idx)` (src/cli.py). Menu items in `CLI.JOBS_MENU`.
+The client is `JobMonitor` (src/jobs.py): read-only scanning of safe public
+sources — Telegram public channels (`t.me/s/<channel>`), RemoteOK API and
+Greenhouse public boards; no logins, no auto-apply. Settings live in the
+`jobs:` section of `config/config.yaml` with profile-based defaults in code
+(keywords, channels, boards, limits, timeout, proxy). State is stored under
+`private/jobs/` (gitignored).
+
+| # | Action | Implementation | Side effects / notes |
+|---|--------|----------------|----------------------|
+| 1 | Scan all sources | `jobs_scan` → `JobMonitor.scan()` | Fetches enabled sources, filters by keywords, dedupes against `private/jobs/seen.json`, writes `private/jobs/latest.md` + `latest.json` |
+| 2 | Show last digest | `jobs_show_digest` → prints `latest.md` | Read-only |
+| 3 | Show settings | `jobs_settings` → `settings()` | Read-only: effective keywords, sources, limits, paths |
+
+Per-source failures are reported without aborting other sources. `jobs.proxy`
+uses the same proxy rules as `ytmusic.proxy` (`--no-proxy` / `--proxy-port N`
+also apply).
+
 ## Direct file outputs
 
 All paths are relative to the repository root (see `src/paths.py`).
@@ -252,6 +294,8 @@ All paths are relative to the repository root (see `src/paths.py`).
 | YouTube Channel 1 | `config/config.yaml` (`youtube_token` block) |
 | Bilibili Channel 1 | `config/biliup_cookies.json` (biliup session cookies, mode 0600, gitignored) |
 | Xiaoheihe 1 | `config/xiaoheihe/session.json` (xiaoheihe-cli session cookies, mode 0700 dir / 0600 file, gitignored) |
+| LinkedIn 1 | `config/config.yaml` (`linkedin_token` block) |
+| Job Monitor 1 | `private/jobs/seen.json`, `private/jobs/latest.md`, `private/jobs/latest.json` (gitignored) |
 | Google Drive 5 | Files/folders in the configured Google Drive folder (remote) |
 | every run | `logs/music_api_<timestamp>.log` |
 

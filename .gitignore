@@ -12,6 +12,8 @@ config/biliup_cookies.json
 config/xiaoheihe/
 config/telegram_mtproto.session*
 config/telegram_user.session*
+# Local private files (resume, notes, LinkedIn data) — never tracked.
+private/
 # Legacy locations (pre config/ layout); browser.json was committed historically.
 config.yaml
 browser.json
